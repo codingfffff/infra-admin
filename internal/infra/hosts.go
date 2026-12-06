@@ -102,10 +102,8 @@ func renderHostsBlock(original string, entries []Host, keepEmpty bool) (string, 
 			if start != -1 && end == -1 {
 				continue
 			}
-			record, _, _ := strings.Cut(line, "#")
-			fields := strings.Fields(record)
-			if len(fields) > 1 && net.ParseIP(fields[0]) != nil {
-				for _, alias := range fields[1:] {
+			if ip, names := systemHostFields(line); ip != nil {
+				for _, alias := range names {
 					outside[strings.ToLower(strings.TrimSuffix(alias, "."))] = true
 				}
 			}

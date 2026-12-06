@@ -23,7 +23,7 @@ go run ./cmd/webgate
 
 실행 파일이 필요하면 Windows에서 `go build -o .\dist\windows-amd64\webgate.exe ./cmd/webgate`를 실행합니다. Mac에서는 `go build -o ./bin/webgate ./cmd/webgate`로 현재 Mac에 맞는 실행 파일을 빌드합니다. 웹 UI의 브라우저 의존성은 `npm ci`로 설치합니다.
 
-Windows에서 로컬 이름 `infra-admin.com`을 사용하려면 관리자 PowerShell에서 `.\scripts\enable-local-domain.ps1`을 한 번 실행합니다. 서버를 시작할 PowerShell에서 `$env:SSHM_WEB_LOCAL_DOMAIN = 'infra-admin.com'`을 설정합니다. 이 옵션은 로컬 포트 80을 사용합니다.
+Windows와 macOS는 README의 설치 스크립트에서 로컬 주소 `http://infra-admin.com`을 등록합니다. 이후 기본 포트에서 서버를 실행하면 그 주소가 자동으로 활성화됩니다. macOS 설치 스크립트는 `launchd`에서 루프백 포트 80을 웹 서버 포트 8788로 전달하도록 설정합니다. 기존에 `infra-admin.com`이 다른 IP로 등록되어 있거나 포트 80을 다른 앱이 사용 중이면 먼저 해당 설정을 확인합니다. `http://127.0.0.1:8788`로도 접속할 수 있습니다. [운영체제별 설치 방법](README.md)
 
 ## VM 등록과 접속
 

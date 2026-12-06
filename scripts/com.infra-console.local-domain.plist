@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.infra-console.local-domain</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/nc</string>
+        <string>127.0.0.1</string>
+        <string>8788</string>
+    </array>
+    <key>UserName</key>
+    <string>nobody</string>
+    <key>inetdCompatibility</key>
+    <dict>
+        <key>Wait</key>
+        <false/>
+    </dict>
+    <key>Sockets</key>
+    <dict>
+        <key>LocalWeb</key>
+        <dict>
+            <key>SockFamily</key>
+            <string>IPv4</string>
+            <key>SockNodeName</key>
+            <string>127.0.0.1</string>
+            <key>SockServiceName</key>
+            <string>80</string>
+            <key>SockType</key>
+            <string>stream</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

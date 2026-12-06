@@ -112,16 +112,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	localHost := os.Getenv("SSHM_WEB_LOCAL_DOMAIN")
-	var localListener net.Listener
-	if localHost != "" {
-		if localHost != infra.LocalDomain || port == "80" {
-			return fmt.Errorf("로컬 도메인 설정에는 %s와 80 이외의 SSHM_WEB_PORT를 사용하세요", infra.LocalDomain)
-		}
-		localListener, err = net.Listen("tcp", "127.0.0.1:80")
-		if err != nil {
-			return fmt.Errorf("로컬 도메인 포트 열기: %w", err)
-		}
+	localHost, localListener, err := setupLocalDomain(port, origin == "http://"+address)
+	if err != nil {
+		return err
+	}
+	if localListener != nil {
 		defer localListener.Close()
 	}
 	adminFile := adminPath()
@@ -143,7 +138,7 @@ func run() error {
 	app := &app{
 		store: store, admin: admin, adminFile: adminFile, users: users, hostsToken: hostsToken, hostsWriteToken: hostsWriteToken, hostDocuments: hostDocuments,
 		localCLI: localCLI,
-		origin:   parsed.Scheme + "://" + parsed.Host, localHost: localListener != nil,
+		origin:   parsed.Scheme + "://" + parsed.Host, localHost: localHost,
 		assets: envOr("SSHM_WEB_ASSETS", "node_modules"), sessions: make(map[string]loginSession),
 		terminals: make(chan struct{}, 16),
 	}
@@ -157,6 +152,8 @@ func run() error {
 				log.Printf("로컬 도메인 HTTP 서버: %v", err)
 			}
 		}()
+	} else if localHost {
+		log.Printf("로컬 도메인 http://%s (launchd에서 전달)", infra.LocalDomain)
 	}
 	return server.Serve(listener)
 }
@@ -224,6 +221,7 @@ func (a *app) routes() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("GET /api/hosts", a.hosts)
+	mux.HandleFunc("GET /api/hosts/import", a.requireWebAdmin(a.hostCandidates))
 	mux.HandleFunc("GET /api/hosts/document", a.hostsDocument)
 	mux.HandleFunc("PUT /api/hosts/document", a.updateHostsDocument)
 	mux.HandleFunc("GET /api/vms/{id}/terminal", a.terminal(false))

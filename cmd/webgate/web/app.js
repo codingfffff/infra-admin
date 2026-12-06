@@ -8,6 +8,9 @@ const passwordForm = byId('password-form');
 const userSelect = byId('settings-user');
 const vmForm = byId('vm-form');
 const vmDialog = byId('vm-dialog');
+const hostImportDialog = byId('host-import-dialog');
+const hostCandidates = byId('host-candidates');
+const hostImportNext = byId('host-import-next');
 const groupDialog = byId('group-dialog');
 const groupForm = byId('group-form');
 const groupManagement = byId('group-management');
@@ -19,6 +22,8 @@ const hostsText = byId('hosts-text');
 const passwordToggleTemplate = byId('password-toggle-template');
 let checkTimer;
 let hostsTimer;
+let hostImportRequest;
+let importEntries = [];
 
 for (const input of document.querySelectorAll('input[type="password"]')) {
   const row = element('div', '', 'password-input');
@@ -47,6 +52,7 @@ async function api(route, options = {}) {
     method: options.method || 'GET',
     headers: options.body ? { 'Content-Type': 'application/json' } : {},
     body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
   });
   if (response.status === 204) return;
   const data = await response.json();
@@ -62,6 +68,7 @@ function showLogin(message = '') {
   clearTimeout(checkTimer);
   clearInterval(hostsTimer);
   if (vmDialog.open) vmDialog.close();
+  if (hostImportDialog.open) hostImportDialog.close();
   if (groupDialog.open) groupDialog.close();
   if (terminalDialog.open) terminalDialog.close();
   const username = loginForm.elements.username.value;
@@ -368,6 +375,7 @@ function showSection() {
   if (!vms || !admin) showGroupManagement(false);
   else if (location.hash === '#groups') showGroupManagement(true);
   byId('new-vm').hidden = !admin;
+  byId('open-host-import').hidden = !admin;
   byId('user-settings').hidden = !admin;
   byId('hosts-nav').setAttribute('aria-current', hosts ? 'page' : 'false');
   byId('settings-nav').setAttribute('aria-current', settings ? 'page' : 'false');
@@ -482,6 +490,44 @@ byId('hosts-form').addEventListener('submit', async event => {
 search.addEventListener('input', render);
 tagFilter.addEventListener('change', render);
 byId('new-vm').addEventListener('click', () => openEditor());
+byId('open-host-import').addEventListener('click', async () => {
+  hostImportRequest?.abort();
+  const request = new AbortController();
+  hostImportRequest = request;
+  resetHostImport();
+  showMessage('host-import-message', 'hosts 파일을 읽는 중입니다.');
+  hostImportDialog.showModal();
+  try {
+    const entries = await api('hosts/import', { signal: request.signal });
+    if (request.signal.aborted || !hostImportDialog.open) return;
+    importEntries = entries;
+    const options = document.createDocumentFragment();
+    for (const [index, entry] of entries.entries()) options.append(new Option(entry.name + ' · ' + entry.ip, index));
+    hostCandidates.replaceChildren(options);
+    hostCandidates.selectedIndex = -1;
+    hostCandidates.disabled = entries.length === 0;
+    showMessage('host-import-message', entries.length ? '' : '가져올 수 있는 hosts 항목이 없습니다.');
+    if (entries.length) hostCandidates.focus();
+  } catch (error) {
+    if (!request.signal.aborted && hostImportDialog.open) {
+      showMessage('host-import-message', '');
+      handleError('host-import-error', error);
+    }
+  }
+});
+hostImportDialog.addEventListener('close', () => {
+  if (hostImportDialog.open) return;
+  hostImportRequest?.abort();
+  resetHostImport();
+});
+hostCandidates.addEventListener('change', () => { hostImportNext.disabled = hostCandidates.selectedIndex < 0; });
+byId('host-import-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const entry = importEntries[hostCandidates.selectedIndex];
+  if (!entry) return;
+  hostImportDialog.close();
+  openEditor(undefined, entry);
+});
 manageGroups.addEventListener('click', () => showGroupManagement(groupManagement.hidden));
 byId('new-group').addEventListener('click', () => openGroupEditor());
 for (const button of document.querySelectorAll('[data-close]')) {
@@ -539,7 +585,16 @@ groupForm.addEventListener('submit', async event => {
   }
 });
 
-function openEditor(vm) {
+function resetHostImport() {
+  importEntries = [];
+  hostCandidates.replaceChildren();
+  hostCandidates.disabled = true;
+  hostImportNext.disabled = true;
+  showMessage('host-import-message', '');
+  showMessage('host-import-error', '');
+}
+
+function openEditor(vm, host) {
   state.editId = vm?.id || '';
   vmForm.reset();
   vmForm.elements.sshPassword.required = !vm;
@@ -555,8 +610,14 @@ function openEditor(vm) {
       vmForm.elements[field].value = vm[field];
     }
     vmForm.elements.tags.value = vm.tags.join(', ');
+    vmForm.elements.skipHosts.checked = Boolean(vm.skipHosts);
   } else {
     vmForm.elements.group.value = state.group || ungrouped;
+    if (host) {
+      vmForm.elements.alias.value = host.alias;
+      vmForm.elements.address.value = host.ip;
+      vmForm.elements.skipHosts.checked = true;
+    }
   }
   vmDialog.showModal();
 }
@@ -567,6 +628,7 @@ vmForm.addEventListener('submit', async event => {
   event.preventDefault();
   const body = Object.fromEntries(new FormData(vmForm));
   body.port = Number(body.port);
+  body.skipHosts = vmForm.elements.skipHosts.checked;
   body.tags = body.tags.split(',').map(tag => tag.trim()).filter(Boolean);
   const button = byId('vm-save');
   button.disabled = true;

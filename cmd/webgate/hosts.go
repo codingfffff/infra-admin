@@ -2,10 +2,21 @@ package main
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/Gu1llaum-3/sshm/internal/infra"
 )
+
+func (a *app) hostCandidates(w http.ResponseWriter, _ *http.Request) {
+	entries, err := infra.ReadHostCandidates(infra.HostsPath())
+	if err != nil {
+		log.Print(err)
+		writeError(w, http.StatusInternalServerError, "서버 컴퓨터의 hosts 파일을 읽을 수 없습니다")
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
 
 func (a *app) allowHosts(w http.ResponseWriter, r *http.Request, write bool) bool {
 	token := bearer(r)

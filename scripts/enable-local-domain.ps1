@@ -5,7 +5,11 @@ $found = $false
 foreach ($line in Get-Content -LiteralPath $path) {
     $record = (($line -split '#', 2)[0]).Trim()
     $fields = $record -split '\s+'
-    if ($fields.Length -lt 2 -or $domain -notin $fields[1..($fields.Length - 1)]) {
+    if ($fields.Length -lt 2) {
+        continue
+    }
+    $names = $fields[1..($fields.Length - 1)] | ForEach-Object { $_.TrimEnd('.') }
+    if ($domain -notin $names) {
         continue
     }
     if ($fields[0] -ne '127.0.0.1') {

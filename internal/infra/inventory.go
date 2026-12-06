@@ -24,14 +24,15 @@ import (
 )
 
 type VM struct {
-	ID       string   `json:"id"`
-	Alias    string   `json:"alias"`
-	Address  string   `json:"address"`
-	Port     int      `json:"port"`
-	Username string   `json:"username"`
-	Group    string   `json:"group"`
-	Tags     []string `json:"tags"`
-	HostsIP  string   `json:"hostsIp"`
+	ID        string   `json:"id"`
+	Alias     string   `json:"alias"`
+	Address   string   `json:"address"`
+	Port      int      `json:"port"`
+	Username  string   `json:"username"`
+	Group     string   `json:"group"`
+	Tags      []string `json:"tags"`
+	HostsIP   string   `json:"hostsIp"`
+	SkipHosts bool     `json:"skipHosts,omitempty"`
 }
 
 type Host struct {
@@ -105,6 +106,9 @@ func (v VM) Validate() (VM, error) {
 }
 
 func (v VM) Host() (Host, bool) {
+	if v.SkipHosts {
+		return Host{}, false
+	}
 	ip := v.HostsIP
 	if ip == "" && net.ParseIP(v.Address) != nil {
 		ip = v.Address

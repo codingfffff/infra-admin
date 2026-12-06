@@ -23,16 +23,16 @@ npm.cmd --version
 
 ### 2. 코드 복제와 웹 서버 실행
 
-프로젝트를 저장할 폴더에서 PowerShell 명령을 실행합니다. `npm.cmd ci`는 웹 터미널 의존성을 설치합니다.
+프로젝트를 저장할 폴더에서 PowerShell 명령을 실행합니다. 설치 스크립트는 웹 터미널 의존성을 설치하고 Windows의 관리자 확인 후 로컬 도메인을 등록합니다.
 
 ```powershell
 git clone https://github.com/codingfffff/infra-admin.git sshm-web
 Set-Location .\sshm-web
-npm.cmd ci
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1
 go run ./cmd/webgate
 ```
 
-같은 PC의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 PowerShell 창은 열어 둡니다. [http://127.0.0.1:8788](http://127.0.0.1:8788)
+같은 PC의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 PowerShell 창은 열어 둡니다. [http://infra-admin.com](http://infra-admin.com)
 
 ### 3. CLI 빌드와 실행
 
@@ -45,7 +45,7 @@ $env:Path = "$(Join-Path (Get-Location) 'bin');$env:Path"
 infra-admin
 ```
 
-새 PowerShell에서도 `infra-admin` 명령을 쓰려면 **사용자 환경 변수 → Path**에 `sshm-web\bin`의 절대 경로를 추가합니다. 로컬 주소를 `http://infra-admin.com`으로 설정하거나 Windows hosts 파일을 자동 동기화하려면 운영 안내를 참고하세요. [Windows 로컬 도메인 설정](WEB.md#실행) · [hosts 동기화](WEB.md#hosts-미리보기와-동기화)
+새 PowerShell에서도 `infra-admin` 명령을 쓰려면 **사용자 환경 변수 → Path**에 `sshm-web\bin`의 절대 경로를 추가합니다. [hosts 동기화](WEB.md#hosts-미리보기와-동기화)
 
 ## macOS 설치와 실행
 
@@ -64,16 +64,16 @@ npm --version
 
 ### 2. 코드 복제와 웹 서버 실행
 
-프로젝트를 저장할 폴더에서 터미널 명령을 실행합니다. `npm ci`는 웹 터미널 의존성을 설치합니다.
+프로젝트를 저장할 폴더에서 터미널 명령을 실행합니다. 설치 스크립트는 웹 터미널 의존성을 설치한 뒤 `sudo`로 로컬 도메인과 포트 연결을 설정합니다. 웹 서버는 일반 계정으로 실행합니다.
 
 ```sh
 git clone https://github.com/codingfffff/infra-admin.git sshm-web
 cd sshm-web
-npm ci
+bash ./scripts/install-macos.sh
 go run ./cmd/webgate
 ```
 
-같은 Mac의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 터미널 창은 열어 둡니다. [http://127.0.0.1:8788](http://127.0.0.1:8788)
+같은 Mac의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 터미널 창은 열어 둡니다. [http://infra-admin.com](http://infra-admin.com)
 
 ### 3. CLI 빌드와 실행
 
@@ -96,6 +96,8 @@ infra-admin
 2. **가상 머신 → 그룹 관리**에서 그룹을 생성·편집·삭제합니다. 그룹을 삭제하면 소속 VM은 **미분류**로 이동합니다.
 3. **VM 등록**에서 별칭, IP 주소 또는 호스트 이름, SSH 포트, SSH 계정과 비밀번호를 입력합니다. 필요하면 그룹을 선택하고 **등록**을 누릅니다.
 4. **전체 연결 확인**으로 등록된 VM의 SSH 접속 상태를 확인합니다. VM 행의 **터미널 열기**를 누르면 브라우저에서 접속할 수 있습니다. 웹 서버에서 VM의 SSH 포트에 접근할 수 있어야 하며, VM은 등록한 SSH 계정의 비밀번호 인증을 허용해야 합니다.
+
+기존 hosts 파일의 항목으로 등록하려면 **가상 머신 → hosts에서 가져오기**에서 항목을 고르세요. VM 등록 화면에 별칭과 IP가 채워집니다. SSH 계정과 비밀번호를 입력해 등록합니다. 가져온 VM은 기존 시스템 hosts 항목을 유지하도록 기본적으로 hosts 자동 관리에서 제외됩니다.
 
 서버는 `Ctrl+C`로 종료합니다. 다시 사용할 때는 같은 폴더에서 `go run ./cmd/webgate`를 실행합니다. 계정, VM, 암호화 키는 기본적으로 `sshm-web-data/`에 저장됩니다. 기존 Windows 서버의 계정과 VM을 Mac 서버로 옮기려면 이 데이터 폴더도 안전하게 이전해야 합니다. [데이터 저장과 이전](WEB.md#저장과-배포)
 

@@ -89,6 +89,8 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 		t.Fatalf("new member received an unassigned VM: %s", result)
 	}
 	call("GET", "/api/admin/users", "", member, "", 403)
+	call("GET", "/api/hosts/import", "", nil, "", 401)
+	call("GET", "/api/hosts/import", "", member, "", 403)
 	call("GET", "/api/hosts/document", "", member, "", 403)
 	call("POST", "/api/vms", "{}", member, "", 403)
 	call("GET", "/api/vms/"+first.ID+"/terminal", "", member, "", 403)
@@ -115,6 +117,7 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	}
 	call("GET", "/api/cli/vms/"+other.ID+"/terminal", "", nil, profile.Token, 403)
 	call("GET", "/api/admin/users", "", nil, profile.Token, 401)
+	call("GET", "/api/hosts/import", "", nil, profile.Token, 401)
 	call("POST", "/api/cli/vms/check", "", nil, profile.Token, 202)
 	if checks := call("GET", "/api/vms/check", "", nil, profile.Token, 200).Body.String(); strings.Contains(checks, other.ID) {
 		t.Fatal("connection reports included an unassigned VM")

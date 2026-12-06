@@ -76,6 +76,7 @@
         <div class="page-actions">
           <button id="manage-groups" type="button" aria-controls="group-management" aria-expanded="false" hidden>그룹 관리</button>
           <button id="check-vms" type="button">전체 연결 확인</button>
+          <button id="open-host-import" type="button" hidden>hosts에서 가져오기</button>
           <button class="primary" id="new-vm" type="button">+ VM 등록</button>
         </div>
       </header>
@@ -163,9 +164,20 @@
         <label>태그<input name="tags" maxlength="600" placeholder="api, seoul"></label>
         <div class="field full"><label for="ssh-password">SSH 비밀번호</label><input id="ssh-password" name="sshPassword" type="password" autocomplete="new-password" aria-describedby="password-hint" required><small id="password-hint">저장한 SSH 비밀번호로 이 VM에 접속합니다.</small></div>
         <label class="full">hosts용 IP (선택)<input name="hostsIp" maxlength="45" placeholder="SSH 주소가 DNS인 경우"><small>SSH 주소가 IP라면 그 IP를 기본값으로 사용합니다.</small></label>
+        <label class="checkbox-field full"><input name="skipHosts" type="checkbox">hosts 자동 관리에서 제외</label>
       </div>
       <p class="error" id="vm-error" role="alert" hidden></p>
       <footer class="dialog-actions"><button type="button" class="danger" id="delete-vm" hidden>삭제</button><div><button type="button" data-close="vm-dialog">취소</button><button type="submit" id="vm-save" class="primary">등록</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="host-import-dialog" aria-labelledby="host-import-title">
+    <form id="host-import-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="host-import-title">hosts에서 가져오기</h2><button class="icon-btn" type="button" data-close="host-import-dialog" aria-label="닫기">×</button></header>
+      <label class="field" for="host-candidates">서버 컴퓨터의 hosts 항목<select id="host-candidates" size="7" required disabled></select></label>
+      <p id="host-import-message" role="status" hidden></p>
+      <p id="host-import-error" class="error" role="alert" hidden></p>
+      <footer class="dialog-actions"><div><button type="button" data-close="host-import-dialog">취소</button><button class="primary" id="host-import-next" type="submit" disabled>VM 등록으로</button></div></footer>
     </form>
   </dialog>
 
