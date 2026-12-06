@@ -7,11 +7,32 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/history"
 
 	"github.com/charmbracelet/bubbles/table"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // calculateDynamicColumnWidths calculates optimal column widths based on terminal width
 // and content length, ensuring all content fits when possible
 func (m *Model) calculateDynamicColumnWidths(hosts []config.SSHHost) (int, int, int, int) {
+	if m.managed != nil {
+		width := m.managedContentWidth() - m.styles.TableUnfocused.GetHorizontalFrameSize()
+		styles := table.DefaultStyles()
+		padding := max(styles.Header.GetHorizontalFrameSize(), styles.Cell.GetHorizontalFrameSize())
+		// Four Hangul characters, two spaces, and a status dot that can occupy two cells.
+		const status = 12
+		switch {
+		case width >= 52:
+			cells := width - 4*padding - status
+			name, address := cells/3, cells*2/5
+			return name, address, cells - name - address, status
+		case width >= 34:
+			cells := width - 3*padding - status
+			return cells / 3, cells - cells/3, 0, status
+		default:
+			cells := max(2, width-2*padding)
+			statusWidth := min(status, cells-1)
+			return cells - statusWidth, 0, 0, statusWidth
+		}
+	}
 	if m.width <= 0 {
 		// Fallback to static widths if terminal width is not available
 		return calculateNameColumnWidth(hosts), 25, calculateTagsColumnWidth(hosts), calculateLastLoginColumnWidth(hosts, m.historyManager)
@@ -131,7 +152,10 @@ func (m *Model) updateTableRows() {
 
 	for _, host := range hostsToShow {
 		// Get ping status indicator
-		statusIndicator := m.getPingStatusIndicator(host.Name)
+		name := host.Name
+		if m.managed == nil {
+			name = m.getPingStatusIndicator(host.Name) + " " + name
+		}
 
 		// Format tags for display
 		var tagsStr string
@@ -146,14 +170,16 @@ func (m *Model) updateTableRows() {
 
 		// Format last login information
 		var lastLoginStr string
-		if m.historyManager != nil {
+		if m.managed != nil {
+			lastLoginStr = m.connectionLabel(host.ManagedID)
+		} else if m.historyManager != nil {
 			if lastConnect, exists := m.historyManager.GetLastConnectionTime(host.Name); exists {
 				lastLoginStr = formatTimeAgo(lastConnect)
 			}
 		}
 
 		rows = append(rows, table.Row{
-			statusIndicator + " " + host.Name,
+			name,
 			host.Hostname,
 			// host.User,      // Commented to save space
 			// host.Port,      // Commented to save space
@@ -185,6 +211,17 @@ func (m *Model) updateTableHeight() {
 	// - Safety margin: 3 lines (to ensure UI elements are always visible)
 	// Total reserved: 14 lines minimum to preserve essential UI elements
 	reservedHeight := 14
+	if m.managed != nil {
+		prefix, footer := m.managedChrome()
+		reserved := m.managedAppStyle().GetVerticalFrameSize() + m.styles.TableUnfocused.GetVerticalFrameSize() + lipgloss.Height(footer)
+		for _, part := range prefix {
+			reserved += lipgloss.Height(part)
+		}
+		const headerHeight = 2 // Table header text and its bottom rule.
+		rows := min(max(1, len(m.table.Rows())), max(1, m.height-reserved-headerHeight))
+		m.table.SetHeight(headerHeight + rows)
+		return
+	}
 	availableHeight := m.height - reservedHeight
 	hostCount := len(m.table.Rows())
 
@@ -241,6 +278,10 @@ func (m *Model) updateTableColumns() {
 	case SortByLastUsed:
 		lastLoginTitle += " ↓"
 	}
+	if m.managed != nil {
+		nameTitle = "VM"
+		lastLoginTitle = "연결 상태"
+	}
 
 	columns := []table.Column{
 		{Title: nameTitle, Width: nameWidth},
@@ -252,6 +293,9 @@ func (m *Model) updateTableColumns() {
 	}
 
 	m.table.SetColumns(columns)
+	if m.managed != nil {
+		m.table.SetWidth(max(1, m.managedContentWidth()-m.styles.TableUnfocused.GetHorizontalFrameSize()))
+	}
 }
 
 // max returns the maximum of two integers

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/config"
@@ -73,6 +74,9 @@ func (m Model) Init() tea.Cmd {
 
 	// Basic initialization commands
 	cmds = append(cmds, textinput.Blink)
+	if m.managed != nil {
+		cmds = append(cmds, m.managed.startChecks())
+	}
 
 	// Check for version updates if we have a current version and updates are enabled
 	if m.currentVersion != "" && m.appConfig.IsUpdateCheckEnabled() {
@@ -93,12 +97,58 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Handle different message types
 	switch msg := msg.(type) {
+	case managedHostsMsg:
+		m.showingError = msg.err != nil
+		if msg.err != nil {
+			m.errorMessage = msg.err.Error()
+			m.updateTableHeight()
+			return m, nil
+		}
+		m.allHosts = msg.hosts
+		if !slices.Contains(m.groups(), m.managed.group) {
+			m.managed.group = ""
+		}
+		m.hosts = m.applyVisibilityFilter(m.allHosts)
+		m.applySearchFilter()
+		return m, m.managed.startChecks()
+	case managedCheckMsg:
+		if m.managed == nil || msg.epoch != m.managed.epoch {
+			return m, nil
+		}
+		m.managed.checking = msg.err == nil && msg.report.Running
+		m.managed.report = msg.report
+		m.updateTableRows()
+		if msg.err != nil {
+			m.showingError = true
+			m.errorMessage = "연결 상태를 가져오지 못했습니다. Ctrl+R로 다시 확인하세요."
+			m.updateTableHeight()
+		}
+		if m.managed.checking {
+			return m, managedPollCommand(msg.epoch)
+		}
+		return m, nil
+	case managedCheckPoll:
+		if m.managed != nil && uint(msg) == m.managed.epoch && m.managed.checking {
+			return m, m.managed.fetchChecks(false)
+		}
+		return m, nil
+	case managedSessionMsg:
+		m.showingError = msg.err != nil
+		if msg.err != nil {
+			m.errorMessage = "SSH 연결을 종료했습니다. 접속 정보와 관리자 세션을 확인하세요."
+		}
+		m.updateTableHeight()
+		return m, nil
 	case tea.WindowSizeMsg:
 		// Update terminal size and recalculate styles
 		m.width = msg.Width
 		m.height = msg.Height
 		m.styles = NewStyles(m.width)
 		m.ready = true
+		if m.managed != nil {
+			m.searchInput.Width = min(25, max(1, m.managedContentWidth()-13))
+			m.searchInput.SetCursor(m.searchInput.Position())
+		}
 
 		// Update table height and columns based on new window size
 		m.updateTableHeight()
@@ -454,6 +504,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) handleListViewKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	key := msg.String()
+	if m.managed != nil {
+		switch key {
+		case "tab":
+			m.moveManagedTab(1)
+			return m, nil
+		case "shift+tab":
+			m.moveManagedTab(-1)
+			return m, nil
+		case "/", "ctrl+f":
+			return m, m.focusSearch()
+		case "ctrl+r":
+			return m, func() tea.Msg {
+				hosts, err := m.managed.load()
+				return managedHostsMsg{hosts: hosts, err: err}
+			}
+		case "a", "e", "d", "m", "f", "h", "H", "i", "p":
+			if !m.searchMode {
+				return m, nil
+			}
+		}
+	}
 
 	switch key {
 	case "esc", "ctrl+c":
@@ -793,6 +864,11 @@ func (m Model) connectToSelectedHost() tea.Cmd {
 		return nil
 	}
 	hostName := extractHostNameFromTableRow(selected[0]) // Extract hostname from first column
+	if m.managed != nil {
+		return tea.ExecProcess(m.managed.connect(hostName), func(err error) tea.Msg {
+			return managedSessionMsg{err: err}
+		})
+	}
 
 	// Record the connection in history
 	if m.historyManager != nil {

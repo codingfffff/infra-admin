@@ -1,0 +1,59 @@
+# Infra Console 운영 안내
+
+[Gu1llaum-3/sshm](https://github.com/Gu1llaum-3/sshm)의 터미널 UI에 중앙 VM 목록과 웹 터미널을 추가했습니다. 웹에서 VM을 등록하면 브라우저와 `sshm managed`에서 같은 목록을 열 수 있습니다. 관리 서버가 저장한 SSH 사용자와 비밀번호로 VM에 접속합니다.
+
+## 실행
+
+Go 1.27.1 이상과 npm을 설치한 뒤 이 폴더에서 실행합니다.
+
+```sh
+npm ci
+go run ./cmd/webgate
+```
+
+[http://127.0.0.1:8788](http://127.0.0.1:8788)을 엽니다. 처음 실행할 때 서버와 같은 컴퓨터에서 **관리자 계정 등록** 화면이 열립니다. 사용할 아이디와 비밀번호를 직접 입력하면 됩니다. 등록 후에는 **설정 → 비밀번호 변경**에서 비밀번호를 바꿀 수 있습니다.
+
+외부에 HTTPS로 배포할 때는 `go run ./cmd/webgate set-admin <아이디>`를 서버에서 실행해 초기 계정을 설정할 수 있습니다.
+
+### 사용자와 접속 권한
+
+사용자는 로그인 화면의 **사용자 회원가입**에서 이름, 전화번호, 소속, 아이디, 비밀번호를 등록합니다. 관리자는 **설정 → 사용자 접속 권한**에서 사용자를 선택하고 허용할 VM을 체크한 뒤 저장합니다. 회원은 허용된 VM만 조회하고 웹 터미널과 CLI로 연결할 수 있습니다. 허용을 해제하면 해당 사용자의 세션이 종료되어 다시 로그인해야 합니다.
+
+회원이 터미널에서 처음 연결할 때는 `infra-admin login --user <아이디> <서버 주소>`를 실행합니다. 회원 연락처는 관리자 설정에서만 조회됩니다.
+
+실행 파일이 필요하면 Windows에서 `go build -o .\dist\windows-amd64\webgate.exe ./cmd/webgate`를 실행합니다. Mac에서는 `go build -o ./bin/webgate ./cmd/webgate`로 현재 Mac에 맞는 실행 파일을 빌드합니다. 웹 UI의 브라우저 의존성은 `npm ci`로 설치합니다.
+
+Windows에서 로컬 이름 `infra-admin.com`을 사용하려면 관리자 PowerShell에서 `.\scripts\enable-local-domain.ps1`을 한 번 실행합니다. 서버를 시작할 PowerShell에서 `$env:SSHM_WEB_LOCAL_DOMAIN = 'infra-admin.com'`을 설정합니다. 이 옵션은 로컬 포트 80을 사용합니다.
+
+## VM 등록과 접속
+
+웹의 **VM 등록**에서 별칭, 주소, SSH 계정과 비밀번호를 입력하고 **등록**을 누릅니다. **터미널 열기**는 VM 목록에서 사용할 수 있습니다. **전체 연결 확인**은 등록된 모든 VM에 저장된 정보로 SSH 로그인할 수 있는지 검사합니다.
+
+VM의 SSH 서버에서 등록한 계정의 비밀번호 인증을 허용하고, Infra Console 서버에서 VM의 주소와 SSH 포트에 접근할 수 있어야 합니다. 앱은 첫 연결에서 받은 SSH 서버 키를 기억하고 이후 연결에서 확인합니다. VM을 재설치해 키가 바뀌었다면 대상 VM을 확인한 뒤 등록을 새로 만들 수 있습니다.
+
+## 터미널에서 VM 열기
+
+Windows에서는 `go build -o .\bin\infra-admin.exe .`, Mac에서는 `go build -o ./bin/infra-admin .`으로 빌드합니다. 프로젝트의 `bin` 디렉터리를 PATH에 추가합니다.
+
+```sh
+infra-admin
+infra-admin dev-api-01
+```
+
+로컬 서버를 실행한 OS 사용자 계정에서는 `infra-admin`을 비밀번호 입력 없이 열 수 있습니다. 외부 서버에 처음 연결하려면 `infra-admin login --user <아이디> https://sshm.example.com`을 실행합니다.
+
+`infra-admin`에서 `Tab`과 `Shift+Tab`으로 **전체**와 VM 그룹을 전환합니다. `/`로 이름, 주소, 그룹 또는 태그를 검색하고 방향키와 Enter로 선택합니다. SSH에서 `exit`하면 목록으로 돌아옵니다. 연결 상태는 시작할 때 확인하며, `Ctrl+R`로 목록과 상태를 다시 확인할 수 있습니다.
+
+## hosts 미리보기와 동기화
+
+웹 메뉴의 **hosts 파일**에서 VM의 IP 매핑을 미리보고 추가·수정·삭제할 수 있습니다. 관리자 권한이 있는 셸에서 `infra-admin hosts watch`를 실행하면 웹과 시스템 hosts의 `BEGIN INFRA ADMIN` 및 `END INFRA ADMIN` 사이를 자동으로 동기화합니다. 시스템 파일을 직접 편집할 때는 해당 블록 안을 수정합니다. 서로 다른 이름의 동시 편집은 합쳐지며, 같은 이름에 충돌이 있으면 양쪽 값을 확인할 때까지 해당 동기화를 보류합니다.
+
+한 번 동기화할 때는 `infra-admin hosts sync`를 사용합니다. 웹에서 내려받기만 하려면 `--pull-only`를 추가합니다. 백그라운드 실행에는 서버의 `SSHM_WEB_HOSTS_WRITE_TOKEN_FILE`과 CLI의 `SSHM_MANAGED_TOKEN_FILE`을 같은 전용 토큰 파일로 설정하고 `SSHM_MANAGED_URL`을 지정합니다. Windows 배경 실행 스크립트를 사용할 때는 `go build -o .\dist\windows-amd64\infra-admin.exe .`로 실행 파일을 준비하고, 관리자 PowerShell에서 `.\scripts\start-hosts-sync.ps1`을 실행합니다.
+
+## 저장과 배포
+
+- 서버는 관리자 비밀번호의 bcrypt 해시와 VM 인벤토리를 `sshm-web-data`에 저장합니다. VM SSH 비밀번호는 AES-GCM으로 암호화해 저장하며, 웹과 CLI는 인증된 터미널 연결을 통해 VM에 접속합니다.
+- `SSHM_WEB_DATA_FILE`로 VM 인벤토리 위치를, `SSHM_WEB_KEY_FILE`로 암호화 키 파일의 위치를 지정할 수 있습니다. 호스트를 옮길 때는 데이터를 복사하고 암호화 키도 별도로 이전해야 등록된 비밀번호를 사용할 수 있습니다.
+- 원격 접속은 HTTPS 리버스 프록시로 WebSocket 연결을 전달하고 `SSHM_WEB_PUBLIC_URL`에 실제 외부 주소를 설정합니다. 로컬 리스너의 기본 포트는 `8788`이며 `SSHM_WEB_PORT`로 변경할 수 있습니다.
+
+`go test ./cmd/webgate ./internal/infra ./internal/managed`로 웹과 SSH 접속, 사용자 권한 및 hosts 동기화를 검증합니다. 터미널 관리 화면은 `go test ./internal/ui -run '^TestManaged'`로 검증합니다.

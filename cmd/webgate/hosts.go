@@ -1,0 +1,56 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/Gu1llaum-3/sshm/internal/infra"
+)
+
+func (a *app) allowHosts(w http.ResponseWriter, r *http.Request, write bool) bool {
+	token := bearer(r)
+	cliSession, cli := a.findSession(token, true)
+	if (cli && cliSession.user == "") || matchesToken(token, a.hostsWriteToken) || (!write && matchesToken(token, a.hostsToken)) {
+		return true
+	}
+	_, session, ok := a.session(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "로그인 또는 동기화 설정을 확인하세요")
+		return false
+	}
+	if session.user != "" {
+		writeError(w, http.StatusForbidden, "관리자만 hosts를 관리할 수 있습니다")
+		return false
+	}
+	if write && r.Header.Get("Origin") != a.requestOrigin(r) {
+		writeError(w, http.StatusForbidden, "허용된 주소에서 요청하세요")
+		return false
+	}
+	return true
+}
+
+func (a *app) hostsDocument(w http.ResponseWriter, r *http.Request) {
+	if a.allowHosts(w, r, false) {
+		writeJSON(w, http.StatusOK, a.hostDocuments.Current())
+	}
+}
+
+func (a *app) updateHostsDocument(w http.ResponseWriter, r *http.Request) {
+	if !a.allowHosts(w, r, true) {
+		return
+	}
+	var input infra.HostsDocument
+	if err := readSizedJSON(w, r, &input, 512<<10); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	doc, err := a.hostDocuments.Update(input)
+	switch {
+	case errors.Is(err, infra.ErrHostsRevision):
+		writeError(w, http.StatusConflict, err.Error())
+	case err != nil:
+		writeStoreError(w, err)
+	default:
+		writeJSON(w, http.StatusOK, doc)
+	}
+}

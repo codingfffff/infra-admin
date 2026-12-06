@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // View renders the complete user interface
@@ -52,6 +53,9 @@ func (m Model) View() string {
 
 // renderListView renders the main list interface
 func (m Model) renderListView() string {
+	if m.managed != nil {
+		return m.renderManagedView()
+	}
 	// Build the interface components
 	components := []string{}
 
@@ -147,6 +151,44 @@ func (m Model) renderListView() string {
 	}
 
 	return mainView
+}
+
+func (m Model) managedChrome() ([]string, string) {
+	width := m.managedContentWidth()
+	header := []string{m.styles.Header.Render(m.managedHeading())}
+	if m.showingError && m.errorMessage != "" && m.height > 9 {
+		text := strings.Join(strings.Fields(m.errorMessage), " ")
+		header = append(header, m.styles.ErrorText.Render(ansi.Truncate(text, width, "…")))
+	}
+	search := "검색 " + m.searchInput.View()
+	if m.height < 15 {
+		header = append(header, ansi.Truncate(search, width, "…"))
+	} else {
+		style := m.styles.SearchUnfocused
+		if m.searchMode {
+			style = m.styles.SearchFocused
+		}
+		header = append(header, style.Render(ansi.Truncate(search, max(1, width-style.GetHorizontalFrameSize()), "…")))
+	}
+	header = append(header, m.managedTabs())
+	help := "Tab 그룹 · / 검색 · ↑/↓ 이동 · Enter 접속 · Ctrl+R 확인 · Esc 종료"
+	if lipgloss.Width(help) > width {
+		help = "Tab · / · ↑↓ · Enter · Esc"
+	}
+	return header, m.styles.HelpText.Render(ansi.Truncate(help, width, "…"))
+}
+
+func (m Model) renderManagedView() string {
+	if m.width < 20 || m.height < 9 {
+		return ansi.Truncate("INFRA-ADMIN · 창을 넓혀 주세요", max(1, m.width-1), "…")
+	}
+	header, footer := m.managedChrome()
+	frame := m.styles.TableUnfocused
+	if !m.searchMode {
+		frame = m.styles.TableFocused
+	}
+	components := append(header, frame.Render(m.table.View()), footer)
+	return m.managedAppStyle().Render(lipgloss.JoinVertical(lipgloss.Left, components...))
 }
 
 // renderDeleteConfirmation renders a clean delete confirmation dialog

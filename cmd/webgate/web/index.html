@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Infra Console</title>
+  <link rel="stylesheet" href="/assets/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/assets/xterm.js"></script>
+  <script defer src="/assets/addon-fit.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="login-card" hidden>
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
+      <h1>로그인</h1>
+      <label for="username">아이디</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" maxlength="64" required>
+      <label for="password">비밀번호</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p class="error" id="login-error" role="alert" hidden></p>
+      <p id="login-message" role="status" hidden></p>
+      <button class="primary" type="submit">로그인</button>
+      <button type="button" id="open-signup">사용자 회원가입</button>
+    </form>
+    <form id="signup-form" class="login-card" hidden>
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
+      <h1>사용자 회원가입</h1>
+      <label>이름<input name="name" autocomplete="name" maxlength="100" required></label>
+      <label>전화번호<input name="phone" type="tel" autocomplete="tel" maxlength="25" required></label>
+      <label>소속<input name="organization" autocomplete="organization" maxlength="100" required></label>
+      <label>아이디<input name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="64" required></label>
+      <label for="signup-password">비밀번호</label>
+      <input id="signup-password" name="password" type="password" autocomplete="new-password" required>
+      <label for="signup-confirm">비밀번호 확인</label>
+      <input id="signup-confirm" name="confirm" type="password" autocomplete="new-password" required>
+      <p class="error" id="signup-error" role="alert" hidden></p>
+      <button class="primary" type="submit">가입하기</button>
+      <button type="button" id="back-to-login">로그인으로 돌아가기</button>
+    </form>
+    <form id="setup-form" class="login-card" hidden>
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
+      <h1>관리자 계정 등록</h1>
+      <label for="setup-username">관리자 아이디</label>
+      <input id="setup-username" name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="64" required>
+      <label for="setup-password">관리자 비밀번호</label>
+      <input id="setup-password" name="password" type="password" autocomplete="new-password" required>
+      <label for="setup-confirm">비밀번호 확인</label>
+      <input id="setup-confirm" name="confirm" type="password" autocomplete="new-password" required>
+      <p class="error" id="setup-error" role="alert" hidden></p>
+      <button class="primary" type="submit">관리자 등록</button>
+    </form>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
+      <nav class="section-nav" aria-label="관리 화면">
+        <a href="#vms" id="vm-nav">가상 머신</a>
+        <a href="#hosts" id="hosts-nav">hosts 파일</a>
+      </nav>
+      <nav id="group-nav" aria-label="VM 그룹">
+        <h2>VM 그룹</h2>
+        <div id="groups" class="groups"></div>
+      </nav>
+      <div class="account-actions">
+        <a href="#settings" id="settings-nav">설정</a>
+        <button id="logout" type="button">로그아웃</button>
+      </div>
+    </aside>
+    <main id="vm-page" class="content">
+      <header class="page-header">
+        <div><h1>가상 머신</h1><p id="summary"></p></div>
+        <div class="page-actions">
+          <button id="manage-groups" type="button" aria-controls="group-management" aria-expanded="false" hidden>그룹 관리</button>
+          <button id="check-vms" type="button">전체 연결 확인</button>
+          <button class="primary" id="new-vm" type="button">+ VM 등록</button>
+        </div>
+      </header>
+      <section id="group-management" class="group-management" aria-labelledby="group-management-title" hidden>
+        <header class="panel-header">
+          <h2 id="group-management-title">그룹 관리</h2>
+          <button id="new-group" type="button" class="primary">+ 그룹 생성</button>
+        </header>
+        <div class="inventory">
+          <div class="table-wrap" id="groups-table" hidden>
+            <table>
+              <thead><tr><th scope="col">그룹 이름</th><th scope="col">VM 수</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead>
+              <tbody id="group-rows"></tbody>
+            </table>
+          </div>
+          <p id="groups-empty" class="empty" hidden>생성한 그룹이 없습니다.</p>
+        </div>
+        <p class="error" id="groups-error" role="alert" hidden></p>
+      </section>
+      <div class="inventory">
+        <div class="filters">
+          <label class="search"><span class="sr-only">VM 검색</span><input id="search" type="search" placeholder="별칭, 주소, 태그 검색"></label>
+          <label class="tag-filter"><span class="sr-only">태그 필터</span><select id="tag-filter"><option value="">모든 태그</option></select></label>
+        </div>
+        <p class="error notice" id="page-error" role="alert" hidden></p>
+        <p class="notice" id="check-summary" role="status" hidden></p>
+        <div class="table-wrap">
+          <table id="inventory-table">
+            <thead><tr><th scope="col">VM</th><th scope="col">SSH 주소</th><th scope="col">그룹</th><th scope="col">태그</th><th scope="col">연결 상태</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead>
+            <tbody id="vms"></tbody>
+          </table>
+        </div>
+        <div id="empty" class="empty" hidden></div>
+      </div>
+    </main>
+    <main id="hosts-page" class="content" hidden>
+      <header class="page-header"><div><h1>hosts 파일</h1><p>동기화 중인 PC의 INFRA ADMIN 관리 블록에 적용됩니다.</p></div></header>
+      <form id="hosts-form" class="host-editor">
+        <label for="hosts-text">관리 블록 미리보기 및 편집</label>
+        <textarea id="hosts-text" spellcheck="false" placeholder="ex. 10.10.0.12 dev-api-01"></textarea>
+        <p id="hosts-message" role="status" hidden></p>
+        <div class="page-actions">
+          <button id="hosts-reload" type="button">다시 불러오기</button>
+          <button class="primary" id="hosts-save" type="submit" disabled>변경 저장</button>
+        </div>
+      </form>
+    </main>
+    <main id="settings-page" class="content" hidden>
+      <header class="page-header"><h1>설정</h1></header>
+      <form id="password-form" class="settings-card" aria-labelledby="password-title">
+        <h2 id="password-title">비밀번호 변경</h2>
+        <div class="form-grid settings-fields">
+          <div class="field full"><label for="current-password">현재 비밀번호</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div>
+          <div class="field"><label for="new-password">새 비밀번호</label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" required></div>
+          <div class="field"><label for="new-confirm">새 비밀번호 확인</label><input id="new-confirm" name="confirm" type="password" autocomplete="new-password" required></div>
+        </div>
+        <p class="error" id="password-error" role="alert" hidden></p>
+        <p id="account-message" role="status" hidden></p>
+        <div><button type="submit" class="primary">비밀번호 저장</button></div>
+      </form>
+      <section id="user-settings" class="settings-card" aria-labelledby="users-title" hidden>
+        <div><h2 id="users-title">사용자 접속 권한</h2><p>사용자에게 접속을 허용할 VM을 선택합니다.</p></div>
+        <p id="users-empty" hidden>가입한 사용자가 없습니다.</p>
+        <form id="grants-form" hidden>
+          <label class="settings-fields">사용자<select id="settings-user"></select></label>
+          <p id="user-details" class="user-details"></p>
+          <fieldset class="grant-list"><legend>접속 가능한 VM</legend><div id="vm-grants"></div></fieldset>
+          <button type="submit" class="primary">접속 권한 저장</button>
+        </form>
+        <p class="error" id="users-error" role="alert" hidden></p>
+        <p id="users-message" role="status" hidden></p>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="vm-dialog" aria-labelledby="vm-title">
+    <form id="vm-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="vm-title">VM 등록</h2><button class="icon-btn" type="button" data-close="vm-dialog" aria-label="닫기">×</button></header>
+      <div class="form-grid">
+        <label>별칭<input name="alias" required maxlength="63" placeholder="dev-api-01"></label>
+        <label>그룹<select name="group" id="group-options"><option value="미분류">미분류</option></select></label>
+        <label>IP 또는 DNS 이름<input name="address" required maxlength="254" placeholder="10.10.0.12"></label>
+        <label>SSH 포트<input name="port" type="number" min="1" max="65535" value="22" required></label>
+        <label>SSH 계정<input name="username" required maxlength="64" placeholder="ubuntu"></label>
+        <label>태그<input name="tags" maxlength="600" placeholder="api, seoul"></label>
+        <div class="field full"><label for="ssh-password">SSH 비밀번호</label><input id="ssh-password" name="sshPassword" type="password" autocomplete="new-password" aria-describedby="password-hint" required><small id="password-hint">저장한 SSH 비밀번호로 이 VM에 접속합니다.</small></div>
+        <label class="full">hosts용 IP (선택)<input name="hostsIp" maxlength="45" placeholder="SSH 주소가 DNS인 경우"><small>SSH 주소가 IP라면 그 IP를 기본값으로 사용합니다.</small></label>
+      </div>
+      <p class="error" id="vm-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><button type="button" class="danger" id="delete-vm" hidden>삭제</button><div><button type="button" data-close="vm-dialog">취소</button><button type="submit" id="vm-save" class="primary">등록</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="group-dialog" aria-labelledby="group-title">
+    <form id="group-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="group-title">그룹 생성</h2><button class="icon-btn" type="button" data-close="group-dialog" aria-label="닫기">×</button></header>
+      <label class="field" for="group-name">그룹 이름<input id="group-name" name="name" maxlength="48" required></label>
+      <p class="error" id="group-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><div><button type="button" data-close="group-dialog">취소</button><button type="submit" class="primary" id="group-save">생성</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="terminal-dialog" class="terminal-dialog" aria-labelledby="terminal-title">
+    <header class="terminal-header">
+      <div><h2 id="terminal-title">SSH 터미널</h2><p id="terminal-status" role="status"></p></div>
+      <button type="button" class="icon-btn" data-close="terminal-dialog" aria-label="터미널 닫기">×</button>
+    </header>
+    <div id="terminal" class="terminal-view"></div>
+  </dialog>
+
+  <template id="password-toggle-template">
+    <button type="button" class="password-toggle" aria-pressed="false">
+      <svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/>
+        <circle cx="12" cy="12" r="2.5"/>
+      </svg>
+      <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 3l18 18M9.9 6.3A9.7 9.7 0 0 1 12 6c6.4 0 10 6 10 6a16 16 0 0 1-3.1 3.4M6.1 7.7A16.5 16.5 0 0 0 2 12s3.6 6 10 6a9 9 0 0 0 3.8-.8"/>
+      </svg>
+    </button>
+  </template>
+</body>
+</html>

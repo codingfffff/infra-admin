@@ -81,6 +81,7 @@ type Model struct {
 	pingManager    *connectivity.PingManager
 	sortMode       SortMode
 	configFile     string // Path to the SSH config file
+	managed        *managedMode
 
 	// Application configuration
 	appConfig *config.AppConfig
@@ -112,6 +113,18 @@ type Model struct {
 
 // applyVisibilityFilter returns hosts filtered according to the showHidden flag.
 func (m Model) applyVisibilityFilter(hosts []config.SSHHost) []config.SSHHost {
+	if m.managed != nil {
+		if m.managed.group == "" {
+			return hosts
+		}
+		groupHosts := []config.SSHHost{}
+		for _, host := range hosts {
+			if host.ManagedGroup == m.managed.group {
+				groupHosts = append(groupHosts, host)
+			}
+		}
+		return groupHosts
+	}
 	if m.showHidden {
 		return hosts
 	}

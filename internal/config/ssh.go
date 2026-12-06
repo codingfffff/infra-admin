@@ -40,6 +40,8 @@ type SSHHost struct {
 	Tags            []string
 	SourceFile      string // Path to the config file where this host is defined
 	LineNumber      int    // Line number in the source file where this host block starts (1-indexed)
+	ManagedID       string `json:"-"`
+	ManagedGroup    string `json:"-"`
 
 	// Temporary field to handle multiple aliases during parsing
 	aliasNames []string `json:"-"` // Do not serialize this field

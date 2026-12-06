@@ -1,0 +1,113 @@
+package testssh
+
+import (
+	"bufio"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func Key(t *testing.T) (ssh.Signer, ed25519.PrivateKey) {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer, private
+}
+
+func StartPassword(t *testing.T, username, password string) (ssh.PublicKey, string, int) {
+	t.Helper()
+	host, _ := Key(t)
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(meta ssh.ConnMetadata, supplied []byte) (*ssh.Permissions, error) {
+			if meta.User() != username || subtle.ConstantTimeCompare([]byte(password), supplied) != 1 {
+				return nil, errors.New("unauthorized")
+			}
+			return nil, nil
+		},
+	}
+	config.AddHostKey(host)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn, config)
+		}
+	}()
+	address, portText, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portText)
+	return host.PublicKey(), address, port
+}
+
+func serve(conn net.Conn, config *ssh.ServerConfig) {
+	defer conn.Close()
+	secure, channels, requests, err := ssh.NewServerConn(conn, config)
+	if err != nil {
+		return
+	}
+	defer secure.Close()
+	go ssh.DiscardRequests(requests)
+	for channel := range channels {
+		if channel.ChannelType() != "session" {
+			_ = channel.Reject(ssh.UnknownChannelType, "session only")
+			continue
+		}
+		session, requests, err := channel.Accept()
+		if err == nil {
+			go handle(session, requests)
+		}
+	}
+}
+
+func handle(channel ssh.Channel, requests <-chan *ssh.Request) {
+	defer channel.Close()
+	for req := range requests {
+		switch req.Type {
+		case "pty-req", "window-change":
+			_ = req.Reply(true, nil)
+		case "exec":
+			var command struct{ Value string }
+			ok := ssh.Unmarshal(req.Payload, &command) == nil && command.Value == "hostname"
+			_ = req.Reply(ok, nil)
+			if ok {
+				respond(channel)
+			}
+			return
+		case "shell":
+			_ = req.Reply(true, nil)
+			go ssh.DiscardRequests(requests)
+			line, err := bufio.NewReader(channel).ReadString('\n')
+			if err == nil && strings.TrimSpace(line) == "hostname" {
+				respond(channel)
+			}
+			return
+		default:
+			_ = req.Reply(false, nil)
+		}
+	}
+}
+
+func respond(channel ssh.Channel) {
+	_, _ = io.WriteString(channel, "test-vm\n")
+	_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
+}

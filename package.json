@@ -1,0 +1,9 @@
+{
+  "name": "sshm-web-assets",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0"
+  }
+}
