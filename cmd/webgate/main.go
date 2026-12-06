@@ -90,13 +90,15 @@ func run() error {
 	if value, err := strconv.Atoi(port); err != nil || value < 1 || value > 65535 {
 		return errors.New("SSHM_WEB_PORT에 유효한 TCP 포트를 입력하세요")
 	}
-	address := net.JoinHostPort("127.0.0.1", port)
-	origin := envOr("SSHM_WEB_PUBLIC_URL", "http://"+address)
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
-		(parsed.Scheme != "https" && origin != "http://"+address) ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return errors.New("SSHM_WEB_PUBLIC_URL에는 HTTPS 주소만 입력하세요. 예: https://sshm.example.com")
+	bindIP := net.ParseIP(envOr("SSHM_WEB_BIND_ADDRESS", "127.0.0.1"))
+	if bindIP == nil {
+		return errors.New("SSHM_WEB_BIND_ADDRESS에 유효한 IP 주소를 입력하세요")
+	}
+	address := net.JoinHostPort(bindIP.String(), port)
+	localOrigin := "http://" + net.JoinHostPort("127.0.0.1", port)
+	origin, err := parsePublicOrigin(envOr("SSHM_WEB_PUBLIC_URL", localOrigin), localOrigin)
+	if err != nil {
+		return err
 	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -112,7 +114,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	localHost, localListener, err := setupLocalDomain(port, origin == "http://"+address)
+	localHost, localListener, err := setupLocalDomain(port, bindIP.IsLoopback() && origin == localOrigin)
 	if err != nil {
 		return err
 	}
@@ -129,8 +131,8 @@ func run() error {
 		return fmt.Errorf("사용자 계정 읽기: %w", err)
 	}
 	var localCLI managed.Client
-	if origin == "http://"+address && os.Getenv("SSHM_WEB_LOCAL_CLI") != "0" {
-		localCLI, err = managed.ProvisionLocalCLI("http://" + address)
+	if bindIP.IsLoopback() && origin == localOrigin && os.Getenv("SSHM_WEB_LOCAL_CLI") != "0" {
+		localCLI, err = managed.ProvisionLocalCLI(localOrigin)
 		if err != nil {
 			return fmt.Errorf("로컬 CLI 인증 설정: %w", err)
 		}
@@ -138,7 +140,7 @@ func run() error {
 	app := &app{
 		store: store, admin: admin, adminFile: adminFile, users: users, hostsToken: hostsToken, hostsWriteToken: hostsWriteToken, hostDocuments: hostDocuments,
 		localCLI: localCLI,
-		origin:   parsed.Scheme + "://" + parsed.Host, localHost: localHost,
+		origin:   origin, localHost: localHost,
 		assets: envOr("SSHM_WEB_ASSETS", "node_modules"), sessions: make(map[string]loginSession),
 		terminals: make(chan struct{}, 16),
 	}
@@ -156,6 +158,19 @@ func run() error {
 		log.Printf("로컬 도메인 http://%s (launchd에서 전달)", infra.LocalDomain)
 	}
 	return server.Serve(listener)
+}
+
+func parsePublicOrigin(value, localOrigin string) (string, error) {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", errors.New("SSHM_WEB_PUBLIC_URL에 경로 없는 서버 주소를 입력하세요")
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
+	if parsed.Scheme != "https" && origin != localOrigin && origin != "http://"+infra.LocalDomain {
+		return "", errors.New("SSHM_WEB_PUBLIC_URL의 외부 주소에는 HTTPS를 사용하세요")
+	}
+	return origin, nil
 }
 
 func envOr(name, fallback string) string {

@@ -4,6 +4,7 @@
 
 - [Windows 설치와 실행](#windows-설치와-실행)
 - [macOS 설치와 실행](#macos-설치와-실행)
+- [Docker로 실행](#docker로-실행)
 - [웹과 CLI 사용법](#웹과-cli-사용법)
 
 아래 `git clone` 명령은 GitHub에서 코드를 받아 `sshm-web` 폴더에 저장합니다. 저장소 접근이 제한되어 있으면 권한이 있는 GitHub 계정으로 인증합니다. [Infra Console 소스 저장소](https://github.com/codingfffff/infra-admin)
@@ -87,6 +88,37 @@ infra-admin
 ```
 
 새 터미널에서도 명령을 쓰려면 zsh의 `~/.zshrc`에 `export PATH="/저장소의/절대경로/sshm-web/bin:$PATH"`를 실제 경로로 바꿔 추가합니다. macOS의 `/etc/hosts`를 동기화하려면 쓰기 권한과 동기화 설정이 필요합니다. [hosts 동기화](WEB.md#hosts-미리보기와-동기화)
+
+## Docker로 실행
+
+Windows와 Mac에서는 Linux 컨테이너 모드의 Docker Desktop을 실행합니다. 코드를 복제한 `sshm-web` 폴더에서 이미지를 빌드합니다. Go와 웹 터미널 의존성은 이미지 빌드 과정에서 설치됩니다.
+
+```sh
+git clone https://github.com/codingfffff/infra-admin.git sshm-web
+cd sshm-web
+docker build -t infra-console .
+```
+
+새 데이터 볼륨을 만들고 최초 관리자 계정을 설정합니다. `admin`은 원하는 아이디로 바꿀 수 있습니다. 비밀번호는 실행 후 터미널 프롬프트에서 입력합니다. 같은 볼륨을 재사용할 때는 이 단계를 건너뜁니다.
+
+```sh
+docker volume create infra-console-data
+docker run --rm -it -v infra-console-data:/data infra-console set-admin admin
+```
+
+웹 서버를 백그라운드로 시작합니다. 서버 포트는 현재 컴퓨터의 루프백에 공개됩니다. [Docker 포트 공개](https://docs.docker.com/engine/network/port-publishing/)
+
+```sh
+docker run -d --name infra-console --restart unless-stopped -p 127.0.0.1:8788:8788 -v infra-console-data:/data infra-console
+```
+
+브라우저에서 접속해 위에서 설정한 계정으로 로그인합니다. SSH에 사용할 VM 주소와 포트는 컨테이너에서 접근할 수 있어야 합니다. 서버 로그는 `docker logs infra-console`로 확인합니다. `docker stop infra-console`로 중지하고 `docker start infra-console`로 다시 시작합니다. 계정, VM, 암호화 키는 `infra-console-data` 볼륨에 보관됩니다. [http://127.0.0.1:8788](http://127.0.0.1:8788) · [Docker 볼륨](https://docs.docker.com/engine/storage/volumes/)
+
+### Docker에서 로컬 도메인과 hosts 파일 사용
+
+- `http://infra-admin.com`을 쓰려면 컨테이너 생성 시 `-e SSHM_WEB_PUBLIC_URL=http://infra-admin.com`을 추가합니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
+- **hosts에서 가져오기**로 컨테이너를 실행하는 컴퓨터의 파일을 읽으려면 hosts 파일을 읽기 전용으로 연결합니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
+- 호스트 컴퓨터에서 CLI를 사용하려면 `infra-admin login --user admin http://127.0.0.1:8788`로 로그인합니다. 도메인을 설정했다면 로그인 명령에도 `http://infra-admin.com`을 사용합니다.
 
 ## 웹과 CLI 사용법
 

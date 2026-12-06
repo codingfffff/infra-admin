@@ -9,7 +9,7 @@ import (
 )
 
 func (a *app) hostCandidates(w http.ResponseWriter, _ *http.Request) {
-	entries, err := infra.ReadHostCandidates(infra.HostsPath())
+	entries, err := infra.ReadHostCandidates(envOr("SSHM_WEB_IMPORT_HOSTS_FILE", infra.HostsPath()))
 	if err != nil {
 		log.Print(err)
 		writeError(w, http.StatusInternalServerError, "서버 컴퓨터의 hosts 파일을 읽을 수 없습니다")

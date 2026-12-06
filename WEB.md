@@ -50,6 +50,17 @@ infra-admin dev-api-01
 
 한 번 동기화할 때는 `infra-admin hosts sync`를 사용합니다. 웹에서 내려받기만 하려면 `--pull-only`를 추가합니다. 백그라운드 실행에는 서버의 `SSHM_WEB_HOSTS_WRITE_TOKEN_FILE`과 CLI의 `SSHM_MANAGED_TOKEN_FILE`을 같은 전용 토큰 파일로 설정하고 `SSHM_MANAGED_URL`을 지정합니다. Windows 배경 실행 스크립트를 사용할 때는 `go build -o .\dist\windows-amd64\infra-admin.exe .`로 실행 파일을 준비하고, 관리자 PowerShell에서 `.\scripts\start-hosts-sync.ps1`을 실행합니다.
 
+## Docker에서 로컬 도메인과 hosts 파일
+
+호스트의 hosts 파일에 `127.0.0.1 infra-admin.com`을 등록하고, 컨테이너를 만들 때 `-e SSHM_WEB_PUBLIC_URL=http://infra-admin.com`을 추가합니다. macOS의 로컬 도메인 설정 스크립트를 사용했다면 `launchd`가 로컬 포트 80을 8788로 전달하므로 `-p 127.0.0.1:8788:8788`을 사용합니다. Windows처럼 별도 전달 서비스가 없는 환경에서는 로컬 포트 80이 비어 있을 때 `-p 127.0.0.1:80:8788`을 사용합니다. [Docker 포트 공개](https://docs.docker.com/engine/network/port-publishing/)
+
+**hosts에서 가져오기**는 기본적으로 컨테이너 내부의 `/etc/hosts`를 읽습니다. 호스트 컴퓨터의 파일을 가져오려면 컨테이너를 만들 때 아래 두 인수를 추가합니다. macOS의 예시이며 Windows에서는 `source`를 실제 시스템 hosts 경로로 바꿉니다.
+
+```sh
+--mount type=bind,source=/private/etc/hosts,target=/host-hosts,readonly
+-e SSHM_WEB_IMPORT_HOSTS_FILE=/host-hosts
+```
+
 ## 저장과 배포
 
 - 서버는 관리자 비밀번호의 bcrypt 해시와 VM 인벤토리를 `sshm-web-data`에 저장합니다. VM SSH 비밀번호는 AES-GCM으로 암호화해 저장하며, 웹과 CLI는 인증된 터미널 연결을 통해 VM에 접속합니다.

@@ -1,0 +1,19 @@
+**
+!Dockerfile
+!go.mod
+!go.sum
+!package.json
+!package-lock.json
+!cmd/
+!cmd/webgate/
+!cmd/webgate/**
+!internal/
+!internal/**
+
+# These stay excluded even if they appear alongside source files.
+**/.env*
+**/*.key
+**/*.pem
+**/*.log
+**/node_modules/
+**/sshm-web-data/

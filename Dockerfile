@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+
+FROM --platform=$BUILDPLATFORM node:24-alpine AS assets
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS compile
+ARG TARGETOS
+ARG TARGETARCH
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/webgate/ ./cmd/webgate/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/webgate ./cmd/webgate
+
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S -g 10001 infra \
+    && adduser -S -D -H -u 10001 -G infra infra \
+    && install -d -m 0755 /data \
+    && install -d -o infra -g infra -m 0700 /data/state
+WORKDIR /app
+COPY --from=compile /out/webgate /usr/local/bin/webgate
+COPY --from=assets /build/node_modules/ /app/node_modules/
+
+ENV SSHM_WEB_BIND_ADDRESS=0.0.0.0 \
+    SSHM_WEB_DATA_FILE=/data/state/vms.json \
+    SSHM_WEB_LOCAL_CLI=0 \
+    SSHM_WEB_LOCAL_DOMAIN=0
+USER 10001:10001
+EXPOSE 8788
+ENTRYPOINT ["/usr/local/bin/webgate"]
