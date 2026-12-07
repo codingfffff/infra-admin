@@ -88,6 +88,8 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); strings.TrimSpace(result) != "[]" {
 		t.Fatalf("new member received an unassigned VM: %s", result)
 	}
+	call("GET", "/api/activity", "", member, "", 403)
+	call("PUT", "/api/vms/"+first.ID+"/personal", "{}", member, "", 403)
 	call("GET", "/api/admin/users", "", member, "", 403)
 	call("GET", "/api/hosts/import", "", nil, "", 401)
 	call("GET", "/api/hosts/import", "", member, "", 403)
@@ -147,4 +149,10 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	call("GET", "/api/vms", "", nil, profile.Token, 401)
 	member = call("POST", "/api/login", memberLogin, nil, "", 204).Result().Cookies()[0]
 	call("GET", "/api/vms/"+first.ID+"/terminal", "", member, "", 403)
+	call("PUT", grants, `{"vmIds":[],"workspaces":["기본"]}`, operator, "", 204)
+	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); !strings.Contains(result, first.ID) || !strings.Contains(result, other.ID) {
+		t.Fatal("missing workspace grants")
+	}
+	call("PUT", grants, `{"vmIds":[],"workspaces":[]}`, operator, "", 204)
+	call("GET", "/api/vms", "", member, "", 401)
 }

@@ -1,11 +1,15 @@
 package managed
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -17,25 +21,8 @@ func (c Client) RunTerminal(vmID string) error {
 	if !term.IsTerminal(fd) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("SSH 세션을 열려면 터미널에서 실행하세요")
 	}
-	target, err := url.Parse(c.URL + "/api/cli/vms/" + url.PathEscape(vmID) + "/terminal")
+	conn, err := c.dialStream(context.Background(), vmID, "")
 	if err != nil {
-		return err
-	}
-	dialer := *websocket.DefaultDialer
-	dialer.HandshakeTimeout = 8 * time.Second
-	if target.Scheme == "https" {
-		target.Scheme = "wss"
-	} else {
-		target.Scheme = "ws"
-		dialer.Proxy = nil
-		dialer.NetDialContext = dialLocal
-	}
-	conn, response, err := dialer.Dial(target.String(), http.Header{"Authorization": {"Bearer " + c.Token}})
-	if err != nil {
-		if response != nil {
-			defer response.Body.Close()
-			return httpError(response)
-		}
 		return err
 	}
 	defer conn.Close()
@@ -49,11 +36,39 @@ func (c Client) RunTerminal(vmID string) error {
 		return err
 	}
 	defer restoreOutput()
-
 	done := make(chan struct{})
 	defer close(done)
 	go sendTerminalInput(conn, done)
 	return displayTerminal(conn)
+}
+
+func (c Client) dialStream(ctx context.Context, vmID, port string) (*websocket.Conn, error) {
+	target, err := url.Parse(c.URL + "/api/cli/vms/" + url.PathEscape(vmID) + "/terminal")
+	if err != nil {
+		return nil, err
+	}
+	query := target.Query()
+	query.Set("network", os.Getenv("INFRA_NETWORK"))
+	query.Set("forward", port)
+	target.RawQuery = query.Encode()
+	dialer := *websocket.DefaultDialer
+	dialer.HandshakeTimeout = 8 * time.Second
+	if target.Scheme == "https" {
+		target.Scheme = "wss"
+	} else {
+		target.Scheme = "ws"
+		dialer.Proxy = nil
+		dialer.NetDialContext = dialLocal
+	}
+	conn, response, err := dialer.DialContext(ctx, target.String(), http.Header{"Authorization": {"Bearer " + c.Token}})
+	if err != nil {
+		if response != nil {
+			defer response.Body.Close()
+			return nil, httpError(response)
+		}
+		return nil, err
+	}
+	return conn, nil
 }
 
 func displayTerminal(conn *websocket.Conn) error {
@@ -140,5 +155,61 @@ func sendTerminalInput(conn *websocket.Conn, done <-chan struct{}) {
 				return
 			}
 		}
+	}
+}
+
+func (c Client) Forward(ctx context.Context, id string, localPort, remotePort int) error {
+	if localPort < 1 || localPort > 65535 || remotePort < 1 || remotePort > 65535 {
+		return errors.New("포트는 1~65535 사이로 입력하세요")
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)))
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	stop := context.AfterFunc(ctx, func() { listener.Close() })
+	defer stop()
+	fmt.Fprintf(os.Stderr, "%s → VM 127.0.0.1:%d (Ctrl+C 종료)\n", listener.Addr(), remotePort)
+	for {
+		local, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer local.Close()
+			ws, err := c.dialStream(ctx, id, strconv.Itoa(remotePort))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return
+			}
+			defer ws.Close()
+			var status struct{ State, Message string }
+			if ws.ReadJSON(&status) != nil || status.State != "ready" {
+				fmt.Fprintln(os.Stderr, "포워딩 연결 실패", status.Message)
+				return
+			}
+			go func() {
+				defer ws.Close()
+				buf := make([]byte, 32768)
+				for {
+					n, e := local.Read(buf)
+					if n > 0 && ws.WriteMessage(websocket.BinaryMessage, buf[:n]) != nil {
+						return
+					}
+					if e != nil {
+						return
+					}
+				}
+			}()
+			for {
+				kind, b, e := ws.ReadMessage()
+				if e != nil || kind != websocket.BinaryMessage {
+					return
+				}
+				if _, e = local.Write(b); e != nil {
+					return
+				}
+			}
+		}()
 	}
 }

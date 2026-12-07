@@ -38,6 +38,10 @@ func TestSavedPasswordSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &app{store: store, admin: admin, hostDocuments: hosts, terminals: make(chan struct{}, 2), sessions: make(map[string]loginSession)}
+	a.personal, err = infra.OpenInventory(filepath.Join(dir, "personal.json"), keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	web := httptest.NewUnstartedServer(a.routes())
 	a.origin = "http://" + web.Listener.Addr().String()
 	web.Start()
@@ -214,6 +218,43 @@ func TestSavedPasswordSSH(t *testing.T) {
 	}
 	clear(password)
 
+	t.Run("personal credentials and managed tunnel", func(t *testing.T) {
+		route := "/api/vms/" + vm.ID + "/personal"
+		resp, _ := request("PUT", route, map[string]string{"username": "testuser", "password": vmPassword}, cookie)
+		if resp.StatusCode != 204 {
+			t.Fatalf("personal credential status %d", resp.StatusCode)
+		}
+		defer request("DELETE", route, nil, cookie)
+		ws, _, err := websocket.DefaultDialer.Dial(target+"/api/cli/vms/"+vm.ID+"/terminal?forward=5432", http.Header{"Authorization": {"Bearer " + local.Token}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var ready struct{ State string }
+		if err := ws.ReadJSON(&ready); err != nil || ready.State != "ready" {
+			t.Fatalf("forward: %v %+v", err, ready)
+		}
+		if err := ws.WriteMessage(websocket.BinaryMessage, []byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+		_, buf, err := ws.ReadMessage()
+		if err != nil || string(buf) != "hello" {
+			t.Fatal("tunnel echo", err)
+		}
+		_, raw := request("GET", "/api/activity", nil, cookie)
+		var events []connectionEvent
+		if err = json.Unmarshal(raw, &events); err != nil || len(events) == 0 || events[0].Channel != "CLI 포워딩" {
+			t.Fatal("missing active tunnel")
+		}
+		resp, _ = request("DELETE", "/api/activity/"+events[0].ID, nil, cookie)
+		if resp.StatusCode != 204 {
+			t.Fatal(resp.Status)
+		}
+		if _, _, err = ws.ReadMessage(); err == nil {
+			t.Fatal("terminated tunnel still open")
+		}
+	})
 	t.Run("batch check", func(t *testing.T) {
 		registration["alias"] = "bad-password"
 		registration["username"] = "testuser"

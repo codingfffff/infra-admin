@@ -69,6 +69,19 @@ func newManagedCommand(name string) *cobra.Command {
 			})
 		},
 	}
+	managedCmd.PersistentFlags().String("workspace", os.Getenv("INFRA_WORKSPACE"), "작업 공간")
+	managedCmd.PersistentFlags().String("network", os.Getenv("INFRA_NETWORK"), "접속 경로 (default 또는 vpn)")
+	managedCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		space, _ := cmd.Flags().GetString("workspace")
+		network, _ := cmd.Flags().GetString("network")
+		if network != "" && network != "default" && network != "vpn" {
+			return fmt.Errorf("네트워크는 default 또는 vpn을 선택하세요")
+		}
+		if err := os.Setenv("INFRA_WORKSPACE", space); err != nil {
+			return err
+		}
+		return os.Setenv("INFRA_NETWORK", network)
+	}
 	var username string
 	loginCmd := &cobra.Command{
 		Use:   "login [서버 주소]",
@@ -107,6 +120,28 @@ func newManagedCommand(name string) *cobra.Command {
 	for _, watch := range []bool{false, true} {
 		hostsCmd.AddCommand(managedHostsCommand(watch))
 	}
+	forward := &cobra.Command{Use: "forward <VM별칭> <로컬포트> <VM포트>", Short: "로컬 포트를 VM 내부 서비스에 연결", Args: cobra.ExactArgs(3), RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := loadClient()
+		if err != nil {
+			return err
+		}
+		local, e1 := strconv.Atoi(args[1])
+		remote, e2 := strconv.Atoi(args[2])
+		if e1 != nil || e2 != nil {
+			return fmt.Errorf("포트 번호를 확인하세요")
+		}
+		vms, err := client.VMs(cmd.Context())
+		if err != nil {
+			return err
+		}
+		for _, vm := range vms {
+			if selectedWorkspace(vm) && strings.EqualFold(vm.Alias, args[0]) {
+				return client.Forward(cmd.Context(), vm.ID, local, remote)
+			}
+		}
+		return fmt.Errorf("VM을 찾을 수 없습니다")
+	}}
+	managedCmd.AddCommand(forward)
 	managedCmd.AddCommand(loginCmd, connectCmd, hostsCmd)
 	return managedCmd
 }
@@ -135,6 +170,9 @@ func loadManagedHosts(ctx context.Context, client managed.Client) ([]config.SSHH
 	}
 	hosts := make([]config.SSHHost, 0, len(vms))
 	for _, vm := range vms {
+		if !selectedWorkspace(vm) {
+			continue
+		}
 		tags := append([]string{vm.Group}, vm.Tags...)
 		hosts = append(hosts, config.SSHHost{
 			Name: vm.Alias, Hostname: vm.Address, User: vm.Username, Port: strconv.Itoa(vm.Port), Tags: tags,
@@ -150,7 +188,7 @@ func connectManaged(ctx context.Context, client managed.Client, alias string) er
 		return err
 	}
 	for _, vm := range vms {
-		if strings.EqualFold(vm.Alias, alias) {
+		if selectedWorkspace(vm) && strings.EqualFold(vm.Alias, alias) {
 			return client.RunTerminal(vm.ID)
 		}
 	}
@@ -218,4 +256,9 @@ func managedHostsCommand(watch bool) *cobra.Command {
 		cmd.Flags().DurationVar(&interval, "interval", 15*time.Second, "자동 동기화 간격")
 	}
 	return cmd
+}
+
+func selectedWorkspace(vm infra.VM) bool {
+	space := os.Getenv("INFRA_WORKSPACE")
+	return space == "" || space == vm.Workspace || space == "기본" && vm.Workspace == ""
 }

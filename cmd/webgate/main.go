@@ -32,6 +32,9 @@ const sessionCookie = "sshm_web_session"
 const sessionDuration = 8 * time.Hour
 
 type app struct {
+	activity        activityLog
+	personal        *infra.Inventory
+	personalMu      sync.Mutex
 	store           *infra.Inventory
 	checks          connectionChecks
 	admin           adminCredentials
@@ -145,6 +148,33 @@ func run() error {
 		assets: envOr("SSHM_WEB_ASSETS", "node_modules"), sessions: make(map[string]loginSession),
 		terminals: make(chan struct{}, 16),
 	}
+	app.personal, err = infra.OpenInventory(filepath.Join(filepath.Dir(inventoryPath()), "personal.json"), envOr("SSHM_WEB_KEY_FILE", filepath.Join(filepath.Dir(inventoryPath()), "ssh.key")))
+	if err != nil {
+		return err
+	}
+	if err := app.activity.load(filepath.Join(filepath.Dir(inventoryPath()), "connections.json")); err != nil {
+		return err
+	}
+	interval, err := time.ParseDuration(envOr("SSHM_WEB_CHECK_INTERVAL", "5m"))
+	if err != nil || interval < 0 || interval > 0 && interval < time.Minute {
+		return errors.New("SSHM_WEB_CHECK_INTERVAL은 0 또는 1m 이상이어야 합니다")
+	}
+	if interval > 0 {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					app.scheduleChecks(loginSession{ctx: ctx}, store.List())
+				}
+			}
+		}()
+	}
 	log.Printf("Infra Console %s (수신 %s)", app.origin, address)
 	server := &http.Server{Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10}
@@ -237,9 +267,14 @@ func (a *app) routes() http.Handler {
 			writeStoreError(w, err)
 			return
 		}
+		a.closeUnavailable(id, true)
 		a.checks.invalidate(id)
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	mux.HandleFunc("GET /api/activity", a.requireWebAdmin(a.listActivity))
+	mux.HandleFunc("DELETE /api/activity/{id}", a.requireWebAdmin(a.endActivity))
+	mux.HandleFunc("PUT /api/vms/{id}/personal", a.requireUser(a.savePersonal))
+	mux.HandleFunc("DELETE /api/vms/{id}/personal", a.requireUser(a.savePersonal))
 	mux.HandleFunc("GET /api/hosts", a.hosts)
 	mux.HandleFunc("GET /api/hosts/import", a.requireWebAdmin(a.hostCandidates))
 	mux.HandleFunc("GET /api/hosts/document", a.hostsDocument)
@@ -428,6 +463,7 @@ func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	a.closeUnavailable(vm.ID, false)
 	a.checks.invalidate(vm.ID)
 	status := http.StatusOK
 	if r.Method == http.MethodPost {

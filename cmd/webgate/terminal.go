@@ -53,6 +53,28 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		return
 	}
 	defer clear(password)
+	original := vm
+	if key := a.personalID(session.user, vm.ID); key != "" {
+		private, pw, e := a.personal.SSHCredentials(key)
+		if e != nil {
+			writeStoreError(w, e)
+			return
+		}
+		defer clear(pw)
+		if private.Address != vm.Address || private.Port != vm.Port {
+			writeError(w, 409, "VM 주소 변경 후 개인 계정을 다시 등록하세요")
+			return
+		}
+		vm.Username = private.Username
+		password = pw
+	}
+	if r.URL.Query().Get("network") == "vpn" {
+		if vm.VPNAddress == "" {
+			writeError(w, 400, "VPN 주소가 없습니다")
+			return
+		}
+		vm.Address = vm.VPNAddress
+	}
 	select {
 	case a.terminals <- struct{}{}:
 		defer func() { <-a.terminals }()
@@ -75,8 +97,44 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 	stop := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stop()
 	output := &terminalOutput{ws: ws}
-	verifyHostKey := a.hostKeyCallback(vm)
-	if err := connectShell(ctx, vm, password, verifyHostKey, ws, output); err != nil && ctx.Err() == nil {
+	channel := "웹"
+	if cli {
+		channel = "CLI"
+	}
+	forwardPort := r.URL.Query().Get("forward")
+	if cli && forwardPort != "" {
+		channel = "CLI 포워딩"
+	}
+	id, e := a.activity.start(vm.ID, vm.Alias, session.user, channel, cancel)
+	if e != nil {
+		return
+	}
+	status := "종료"
+	defer func() { a.activity.update(id, status, true) }()
+	if !a.mayConnect(session, vm.ID) {
+		status = "권한 회수"
+		return
+	}
+	verify := a.hostKeyCallback(original)
+	if r.URL.Query().Get("network") == "vpn" {
+		verify = func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			return a.store.VerifyAlternateHostKey(original, key)
+		}
+	}
+	client, conn, err := openSSH(ctx, vm, password, verify)
+	if err == nil {
+		defer client.Close()
+		stopSSH := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stopSSH()
+		a.activity.update(id, "접속 중", false)
+		if cli && forwardPort != "" {
+			err = forwardSSH(client, conn, ws, forwardPort)
+		} else {
+			err = runShell(client, conn, ws, output)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		status = "연결 실패"
 		log.Printf("SSH 연결 실패: %s (%T)", vm.Alias, err)
 		message := "SSH 연결에 실패했습니다. 주소와 SSH 계정·비밀번호를 확인하세요."
 		if errors.Is(err, infra.ErrHostKeyChanged) {
@@ -84,17 +142,6 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		}
 		output.status("error", message)
 	}
-}
-
-func connectShell(ctx context.Context, vm infra.VM, password []byte, verifyHostKey ssh.HostKeyCallback, ws *websocket.Conn, output *terminalOutput) error {
-	client, conn, err := openSSH(ctx, vm, password, verifyHostKey)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	return runShell(client, conn, ws, output)
 }
 
 func (a *app) hostKeyCallback(vm infra.VM) ssh.HostKeyCallback {
@@ -206,4 +253,49 @@ func (o *terminalOutput) send(kind int, data []byte) error {
 		return err
 	}
 	return o.ws.WriteMessage(kind, data)
+}
+
+func forwardSSH(client *ssh.Client, transport net.Conn, ws *websocket.Conn, port string) error {
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return errors.New("유효하지 않은 포트")
+	}
+	remote, err := client.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(n)))
+	if err != nil {
+		return err
+	}
+	defer remote.Close()
+	if err := transport.SetDeadline(time.Time{}); err != nil {
+		return err
+	}
+	if err := ws.WriteJSON(map[string]string{"State": "ready"}); err != nil {
+		return err
+	}
+	go func() {
+		defer ws.Close()
+		buf := make([]byte, 32768)
+		for {
+			n, err := remote.Read(buf)
+			if n > 0 {
+				if ws.WriteMessage(websocket.BinaryMessage, buf[:n]) != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		kind, data, err := ws.ReadMessage()
+		if err != nil {
+			return nil
+		}
+		if kind != websocket.BinaryMessage {
+			return nil
+		}
+		if _, err = remote.Write(data); err != nil {
+			return nil
+		}
+	}
 }

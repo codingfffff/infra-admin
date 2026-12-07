@@ -67,6 +67,9 @@ async function api(route, options = {}) {
 function showLogin(message = '') {
   clearTimeout(checkTimer);
   clearInterval(hostsTimer);
+  byId('space-filter').replaceChildren();
+  byId('filter-failed').setAttribute('aria-pressed','false');
+  if(byId("detail-dialog").open) byId("detail-dialog").close();
   if (vmDialog.open) vmDialog.close();
   if (hostImportDialog.open) hostImportDialog.close();
   if (groupDialog.open) groupDialog.close();
@@ -115,6 +118,8 @@ async function loadWorkspace() {
   await updateChecks();
   clearInterval(hostsTimer);
   hostsTimer = setInterval(() => {
+    if (!byId('activity-page').hidden) loadActivity().catch(e=>handleError('activity-error',e));
+    if (!byId('vm-page').hidden && !state.checks?.running) updateChecks().catch(e=>handleError('page-error',e));
     if (!byId('hosts-page').hidden && !hostsDirty()) loadHosts().catch(error => handleError('hosts-message', error));
   }, 5000);
 }
@@ -255,9 +260,15 @@ function action(text, click) {
 }
 
 function render() {
-  const counts = new Map(state.groups.map(group => [group, 0]));
+  const spaces = byId('space-filter');
+  const chosen = spaces.value;
+  const names = [...new Set(state.vms.map(vm => vm.workspace || '기본'))].sort();
+  spaces.replaceChildren(new Option('모든 작업 공간', ''), ...names.map(name => new Option(name)));
+  spaces.value = names.includes(chosen) ? chosen : '';
+  const scoped = state.vms.filter(vm => !spaces.value || (vm.workspace || '기본') === spaces.value);
+  const counts = new Map((spaces.value ? [] : state.groups).map(group => [group, 0]));
   const tags = new Set();
-  for (const vm of state.vms) {
+  for (const vm of scoped) {
     counts.set(vm.group, (counts.get(vm.group) || 0) + 1);
     for (const tag of vm.tags) tags.add(tag);
   }
@@ -267,14 +278,14 @@ function render() {
   const sortedGroups = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'ko'));
   for (const group of ['', ...sortedGroups]) {
     const button = action('', () => { state.group = group; render(); });
-    button.append(element('span', group || '전체 VM'), element('span', group ? counts.get(group) : state.vms.length));
+    button.append(element('span', group || '전체 VM'), element('span', group ? counts.get(group) : scoped.length));
     button.setAttribute('aria-pressed', String(group === state.group));
     groups.append(button);
   }
   const options = byId('group-options');
   const selectedGroup = options.value;
-  options.replaceChildren(new Option(ungrouped), ...sortedGroups.filter(group => group !== ungrouped).map(group => new Option(group)));
-  options.value = counts.has(selectedGroup) ? selectedGroup : ungrouped;
+  options.replaceChildren(new Option(ungrouped), ...[...new Set([...state.groups,...sortedGroups])].filter(group => group !== ungrouped).map(group => new Option(group)));
+  options.value = [...options.options].some(option=>option.value===selectedGroup) ? selectedGroup : ungrouped;
   const managedGroups = sortedGroups.filter(group => state.groups.includes(group));
   byId('group-rows').replaceChildren(...managedGroups.map(group => {
     const row = element('tr');
@@ -297,7 +308,8 @@ function render() {
   tagFilter.value = tags.has(currentTag) ? currentTag : '';
 
   const query = search.value.trim().toLocaleLowerCase();
-  const visible = state.vms.filter(vm => (!state.group || vm.group === state.group)
+  const visible = scoped.filter(vm => (!state.group || vm.group === state.group)
+    && (byId('filter-failed').getAttribute('aria-pressed')!=='true' || ['error','key_changed','auth_failed'].includes(state.checks?.vms?.[vm.id]?.status))
     && (!tagFilter.value || vm.tags.includes(tagFilter.value))
     && [vm.alias, vm.address, vm.username, vm.group, ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
   byId('summary').textContent = (state.group ? state.group + ' · ' : '') + visible.length + '개 VM';
@@ -306,9 +318,12 @@ function render() {
   const noVMs = state.role === 'admin' ? '등록된 VM이 없습니다.' : '접속 권한이 부여된 VM이 없습니다.';
   const groupEmpty = state.group && counts.get(state.group) === 0;
   showMessage('empty', visible.length ? '' : groupEmpty ? '이 그룹에 등록된 VM이 없습니다.' : state.vms.length ? '검색 조건에 맞는 VM이 없습니다.' : noVMs);
-  const statuses = state.vms.map(vm => state.checks?.vms?.[vm.id]).filter(Boolean);
+  const statuses = scoped.map(vm => state.checks?.vms?.[vm.id]).filter(Boolean);
   const complete = statuses.filter(check => check.status !== 'pending');
   const passed = complete.filter(check => check.status === 'ok').length;
+  byId('metric-total').textContent=scoped.length;
+  byId('metric-ok').textContent=passed;
+  byId('metric-fail').textContent=complete.length-passed;
   const run = state.checks?.running;
   byId('check-vms').disabled = !state.vms.length || Boolean(run);
   byId('check-vms').textContent = run ? '확인 중…' : '전체 연결 확인';
@@ -324,7 +339,7 @@ function vmRow(vm) {
   const cell = document.createElement('td');
   const actions = element('div', '', 'row-actions');
   const terminal = action('터미널 열기', () => openTerminal(vm));
-  actions.append(terminal);
+  actions.append(action('상세',()=>showDetail(vm)),terminal);
   if (state.role === 'admin') actions.append(action('편집', () => openEditor(vm)));
   cell.append(actions);
   const check = state.checks?.vms?.[vm.id];
@@ -364,7 +379,12 @@ function showSection() {
   const admin = state.role === 'admin';
   const hosts = location.hash === '#hosts' && admin;
   const settings = location.hash === '#settings';
-  const vms = !hosts && !settings;
+  const activity=admin && location.hash==='#activity';
+  byId('activity-nav').hidden=!admin;
+  byId('activity-nav').setAttribute('aria-current',activity?'page':'false');
+  byId('activity-page').hidden=!activity;
+  if(activity) loadActivity().catch(e=>handleError('activity-error',e));
+  const vms = !hosts && !settings && !activity;
   if (!settings && !byId('settings-page').hidden) passwordForm.reset();
   byId('hosts-page').hidden = !hosts;
   byId('settings-page').hidden = !settings;
@@ -410,6 +430,11 @@ function renderGrants() {
     list.append(element('p', '권한을 지정할 VM을 먼저 등록하세요.'));
     return;
   }
+  for(const space of [...new Set(state.vms.map(vm=>vm.workspace||'기본'))].sort()){
+    const label=element('label');const check=element('input');check.type='checkbox';check.name='space';check.value=space;
+    check.checked=user.workspaces?.includes(space)||false;
+    label.append(check,element('strong',space+' 작업 공간 전체'));list.append(label);
+  }
   for (const vm of state.vms) {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
@@ -433,7 +458,7 @@ byId('grants-form').addEventListener('submit', async event => {
   try {
     const username = userSelect.value;
     const vmIds = new FormData(form).getAll('vm');
-    await api('admin/users/' + encodeURIComponent(username) + '/vms', { method: 'PUT', body: { vmIds } });
+    await api('admin/users/' + encodeURIComponent(username) + '/vms', { method: 'PUT', body: { vmIds,workspaces:new FormData(form).getAll("space") } });
     await loadUsers();
     showMessage('users-message', '접속 권한을 저장했습니다.');
   } catch (error) {
@@ -606,12 +631,13 @@ function openEditor(vm, host) {
   byId('vm-title').textContent = vm ? 'VM 편집' : 'VM 등록';
   byId('vm-save').textContent = vm ? '저장' : '등록';
   if (vm) {
-    for (const field of ['alias', 'address', 'port', 'username', 'group', 'hostsIp']) {
-      vmForm.elements[field].value = vm[field];
+    for (const field of ['alias', 'address', 'port', 'username', 'group', 'hostsIp','owner','notes','workspace','vpnAddress']) {
+      vmForm.elements[field].value = vm[field] || '';
     }
     vmForm.elements.tags.value = vm.tags.join(', ');
     vmForm.elements.skipHosts.checked = Boolean(vm.skipHosts);
   } else {
+    vmForm.elements.workspace.value=byId('space-filter').value;
     vmForm.elements.group.value = state.group || ungrouped;
     if (host) {
       vmForm.elements.alias.value = host.alias;
@@ -662,7 +688,7 @@ byId('delete-vm').addEventListener('click', async event => {
   }
 });
 
-function openTerminal(vm) {
+function openTerminal(vm,network='') {
   byId('terminal-title').textContent = vm.alias + ' · SSH';
   byId('terminal-status').textContent = '연결 중…';
   byId('terminal').replaceChildren();
@@ -680,6 +706,7 @@ function openTerminal(vm) {
   terminal.loadAddon(fit);
   terminal.open(byId('terminal'));
   const target = new URL('/api/vms/' + vm.id + '/terminal', window.location.href);
+  target.searchParams.set('network',network);
   target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(target);
   socket.binaryType = 'arraybuffer';
@@ -748,3 +775,42 @@ async function initialize() {
 }
 
 initialize().catch(error => showLogin(error.status === 401 ? '' : error.message));
+
+byId('filter-failed').onclick=e=>{const button=e.currentTarget;button.setAttribute('aria-pressed',String(button.getAttribute('aria-pressed')!=='true'));render()};
+byId('space-filter').onchange=render;
+async function loadActivity(){
+ const events=await api('activity');
+ if(byId('activity-page').hidden || byId('workspace').hidden)return;
+ const rows=[];
+ for(const item of events){
+ const active=!item.Ended && ['접속 중','연결 중'].includes(item.Status);
+ if(byId('active-only').checked && !active)continue;
+ const row=element('tr');
+ for(const text of [item.VM,item.User,item.Channel,new Date(item.Started).toLocaleString('ko-KR'),item.Ended?new Date(item.Ended).toLocaleTimeString('ko-KR'):'—',item.Status])row.append(element('td',text));
+ const cell=element('td');
+ if(active)cell.append(action('종료',async()=>{if(!confirm(item.VM+' 세션을 종료할까요?'))return;try{await api('activity/'+item.ID,{method:'DELETE'});await loadActivity()}catch(e){handleError('activity-error',e)}}));
+ row.append(cell);rows.push(row);
+ }
+ byId('activity-rows').replaceChildren(...rows);byId('activity-empty').hidden=rows.length>0;
+}
+byId('active-only').onchange=()=>loadActivity().catch(e=>handleError('activity-error',e));
+function showDetail(vm){
+ const form=byId('private-form');
+ form.reset();form.dataset.vm=vm.id;byId('private-message').textContent='';
+ byId('detail-title').textContent=vm.alias;
+ const detail=byId('detail-values');detail.replaceChildren();
+ for(const [label,value] of [['작업 공간',vm.workspace||'기본'],['그룹',vm.group],['담당자',vm.owner],['기본 접속 주소',vm.address+':'+vm.port],['VPN 주소',vm.vpnAddress],['운영 메모',vm.notes]])detail.append(element('dt',label),element('dd',value||'—'));
+ const network=byId('detail-network');network.replaceChildren(new Option('기본 네트워크',''));
+ if(vm.vpnAddress)network.add(new Option('VPN','vpn'));
+ byId('detail-connect').onclick=()=>{byId('detail-dialog').close();openTerminal(vm,network.value)};
+ byId('detail-dialog').showModal();
+}
+byId('detail-dialog').onclose=()=>byId('private-form').reset();
+async function changePrivate(remove){
+ const form=byId('private-form');
+ try{await api('vms/'+form.dataset.vm+'/personal',remove?{method:'DELETE'}:{method:'PUT',body:Object.fromEntries(new FormData(form))});
+ form.reset();byId('private-message').textContent=remove?'다음 접속부터 기본 계정을 사용합니다.':'다음 접속부터 내 SSH 계정을 사용합니다.';
+ }catch(e){handleError('private-message',e)}
+}
+byId('private-form').onsubmit=e=>{e.preventDefault();changePrivate(false)};
+byId('private-remove').onclick=()=>changePrivate(true);

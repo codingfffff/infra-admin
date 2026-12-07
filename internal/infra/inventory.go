@@ -24,15 +24,19 @@ import (
 )
 
 type VM struct {
-	ID        string   `json:"id"`
-	Alias     string   `json:"alias"`
-	Address   string   `json:"address"`
-	Port      int      `json:"port"`
-	Username  string   `json:"username"`
-	Group     string   `json:"group"`
-	Tags      []string `json:"tags"`
-	HostsIP   string   `json:"hostsIp"`
-	SkipHosts bool     `json:"skipHosts,omitempty"`
+	Owner      string   `json:"owner,omitempty"`
+	Notes      string   `json:"notes,omitempty"`
+	Workspace  string   `json:"workspace,omitempty"`
+	VPNAddress string   `json:"vpnAddress,omitempty"`
+	ID         string   `json:"id"`
+	Alias      string   `json:"alias"`
+	Address    string   `json:"address"`
+	Port       int      `json:"port"`
+	Username   string   `json:"username"`
+	Group      string   `json:"group"`
+	Tags       []string `json:"tags"`
+	HostsIP    string   `json:"hostsIp"`
+	SkipHosts  bool     `json:"skipHosts,omitempty"`
 }
 
 type Host struct {
@@ -65,6 +69,13 @@ func validAlias(alias string) bool {
 }
 
 func (v VM) Validate() (VM, error) {
+	v.Workspace = strings.TrimSpace(v.Workspace)
+	if v.Workspace != "" && !validLabel(v.Workspace) || len(v.Owner) > 160 || len(v.Notes) > 4096 {
+		return v, errors.New("작업 공간, 담당자 또는 메모 길이를 확인하세요")
+	}
+	if v.VPNAddress != "" && net.ParseIP(v.VPNAddress) == nil {
+		return v, errors.New("VPN 주소는 IP로 입력하세요")
+	}
 	v.Alias = strings.ToLower(strings.TrimSpace(v.Alias))
 	v.Address = strings.ToLower(strings.TrimSpace(v.Address))
 	v.Username = strings.TrimSpace(v.Username)
@@ -237,6 +248,12 @@ func (s *Inventory) encryptPassword(item record, password []byte) ([]byte, error
 
 // VerifyHostKey remembers the first key observed for a destination before password authentication.
 func (s *Inventory) VerifyHostKey(target VM, key ssh.PublicKey) error {
+	return s.verifyKey(target, key, false)
+}
+func (s *Inventory) VerifyAlternateHostKey(target VM, key ssh.PublicKey) error {
+	return s.verifyKey(target, key, true)
+}
+func (s *Inventory) verifyKey(target VM, key ssh.PublicKey, alternate bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := slices.IndexFunc(s.vms, func(vm record) bool { return vm.ID == target.ID })
@@ -248,6 +265,9 @@ func (s *Inventory) VerifyHostKey(target VM, key ssh.PublicKey) error {
 		return errors.New("SSH 접속 정보가 변경되었습니다. 다시 연결하세요")
 	}
 	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	if alternate && (item.HostKey == "" || item.VPNAddress != target.VPNAddress) {
+		return errors.New("기본 주소로 먼저 연결하여 서버 키를 확인하세요")
+	}
 	if item.HostKey != "" {
 		if item.HostKey != hostKey {
 			return ErrHostKeyChanged

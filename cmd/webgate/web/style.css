@@ -141,3 +141,27 @@ dialog::backdrop { background: #111b30a0; }
 @media (max-width: 720px) {
   .section-nav { display: flex; flex-wrap: wrap; }
 }
+
+:root{--nav:#102638;--blue:#146e69;--line:#d8e2e8;background:#f3f6f8}
+.sidebar{background:linear-gradient(165deg,#142f42,#102331 70%)}
+.brand-icon{background:#11786f;box-shadow:inset 0 0 0 1px #ffffff28}
+.page-header h1{letter-spacing:-.045em}
+.inventory,.settings-card{border-radius:14px;box-shadow:0 4px 20px #19314b09}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 22px}
+.metrics>div,.metrics>button{padding:15px clamp(10px,2vw,24px);border:1px solid var(--line);border-radius:12px;background:white;font-weight:600;color:#526675}
+.metrics strong{display:block;color:#173345;font:650 clamp(24px,3vw,36px)/1.35 system-ui;font-variant-numeric:tabular-nums}
+.metrics>div:nth-child(2) strong{color:#13766c}
+.metrics>button strong{color:#986224}
+#detail-values{display:grid;grid-template-columns:auto 1fr;gap:7px 18px;margin:0}
+#detail-values dt{color:var(--muted)}
+#detail-values dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+#active-only{width:auto}
+
+.metrics>button{text-align:left}
+.metrics>button[aria-pressed=true]{border-color:#aa6928;background:#fff6e9}
+
+#private-form{display:grid;gap:12px}
+#private-form h3{margin:8px 0 0}
+.filters{align-items:end;flex-wrap:wrap}
+.filters>label{min-width:0}
+@media(max-width:600px){.filters>label{flex:1 1 100%}.metrics{gap:6px}.metrics>div,.metrics>button{padding:10px;font-size:13px}}

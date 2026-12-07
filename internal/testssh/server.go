@@ -68,6 +68,24 @@ func serve(conn net.Conn, config *ssh.ServerConfig) {
 	defer secure.Close()
 	go ssh.DiscardRequests(requests)
 	for channel := range channels {
+		if channel.ChannelType() == "direct-tcpip" {
+			var target struct {
+				Host       string
+				Port       uint32
+				Origin     string
+				OriginPort uint32
+			}
+			if ssh.Unmarshal(channel.ExtraData(), &target) != nil || target.Host != "127.0.0.1" || target.Port != 5432 {
+				_ = channel.Reject(ssh.Prohibited, "unexpected destination")
+				continue
+			}
+			stream, requests, e := channel.Accept()
+			if e == nil {
+				go ssh.DiscardRequests(requests)
+				go func() { defer stream.Close(); _, _ = io.Copy(stream, stream) }()
+			}
+			continue
+		}
 		if channel.ChannelType() != "session" {
 			_ = channel.Reject(ssh.UnknownChannelType, "session only")
 			continue

@@ -1,0 +1,144 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Gu1llaum-3/sshm/internal/infra"
+)
+
+type connectionEvent struct {
+	ID      string
+	VMID    string
+	VM      string
+	User    string
+	Channel string
+	Status  string
+	Started time.Time
+	Ended   *time.Time
+}
+type activityLog struct {
+	mu     sync.Mutex
+	path   string
+	recent []connectionEvent
+	live   map[string]context.CancelFunc
+}
+
+func (l *activityLog) load(path string) error {
+	l.path = path
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, &l.recent); err != nil {
+		return err
+	}
+	for i := range l.recent {
+		if l.recent[i].Ended == nil {
+			l.recent[i].Status = "서버 재시작"
+		}
+	}
+	return nil
+}
+func (l *activityLog) persist() {
+	if l.path == "" {
+		return
+	}
+	data, err := json.Marshal(l.recent)
+	if err == nil {
+		err = infra.WriteAtomic(l.path, data, 0600)
+	}
+	if err != nil {
+		log.Printf("접속 이력 저장 실패: %v", err)
+	}
+}
+func (l *activityLog) start(vmID, vm, user, channel string, cancel context.CancelFunc) (string, error) {
+	id, err := infra.RandomToken(16)
+	if err != nil {
+		return "", err
+	}
+	if user == "" {
+		user = "관리자"
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.live == nil {
+		l.live = make(map[string]context.CancelFunc)
+	}
+	for i := 0; len(l.recent) >= 1000 && i < len(l.recent); i++ {
+		if l.live[l.recent[i].ID] == nil {
+			l.recent = slices.Delete(l.recent, i, i+1)
+			break
+		}
+	}
+	l.live[id] = cancel
+	l.recent = append(l.recent, connectionEvent{ID: id, VMID: vmID, VM: vm, User: user, Channel: channel, Status: "연결 중", Started: time.Now().UTC()})
+	l.persist()
+	return id, nil
+}
+func (l *activityLog) update(id, status string, finished bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.recent {
+		if l.recent[i].ID == id {
+			if finished {
+				delete(l.live, id)
+				now := time.Now().UTC()
+				l.recent[i].Ended = &now
+			}
+			if l.recent[i].Status != "관리자 종료" {
+				l.recent[i].Status = status
+			}
+			l.persist()
+			return
+		}
+	}
+}
+func (a *app) listActivity(w http.ResponseWriter, r *http.Request) {
+	l := &a.activity
+	l.mu.Lock()
+	items := append([]connectionEvent{}, l.recent...)
+	l.mu.Unlock()
+	slices.Reverse(items)
+	writeJSON(w, 200, items)
+}
+func (a *app) endActivity(w http.ResponseWriter, r *http.Request) {
+	l := &a.activity
+	id := r.PathValue("id")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cancel := l.live[id]
+	if cancel == nil {
+		writeError(w, 404, "종료된 세션입니다")
+		return
+	}
+	for i := range l.recent {
+		if l.recent[i].ID == id {
+			l.recent[i].Status = "관리자 종료"
+			break
+		}
+	}
+	cancel()
+	w.WriteHeader(204)
+}
+
+func (a *app) closeUnavailable(vmID string, deleted bool) {
+	l := &a.activity
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, event := range l.recent {
+		if cancel := l.live[event.ID]; cancel != nil && event.VMID == vmID && (deleted || event.User != "관리자" && !a.mayConnect(loginSession{user: event.User}, vmID)) {
+			cancel()
+		}
+	}
+}

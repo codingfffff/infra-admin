@@ -1,0 +1,63 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"github.com/Gu1llaum-3/sshm/internal/infra"
+	"net/http"
+)
+
+func personalAlias(user, id string) string {
+	sum := sha256.Sum256([]byte(user + "\x00" + id))
+	return fmt.Sprintf("p-%x", sum[:24])
+}
+func (a *app) personalID(user, id string) string {
+	if a.personal == nil {
+		return ""
+	}
+	alias := personalAlias(user, id)
+	for _, vm := range a.personal.List() {
+		if vm.Alias == alias {
+			return vm.ID
+		}
+	}
+	return ""
+}
+func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
+	s := requestPrincipal(r)
+	id := r.PathValue("id")
+	if !a.mayConnect(s, id) {
+		writeError(w, 403, "VM 권한이 필요합니다")
+		return
+	}
+	a.personalMu.Lock()
+	defer a.personalMu.Unlock()
+	key := a.personalID(s.user, id)
+	if r.Method == "DELETE" {
+		if key != "" {
+			if err := a.personal.Delete(key); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+		}
+		w.WriteHeader(204)
+		return
+	}
+	var input struct{ Username, Password string }
+	if err := readJSON(w, r, &input); err != nil || input.Password == "" {
+		writeError(w, 400, "SSH 계정과 비밀번호를 입력하세요")
+		return
+	}
+	vm, pw, err := a.store.SSHCredentials(id)
+	clear(pw)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	_, err = a.personal.Put(key, infra.VM{Alias: personalAlias(s.user, id), Address: vm.Address, Port: vm.Port, Username: input.Username, SkipHosts: true}, []byte(input.Password))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}

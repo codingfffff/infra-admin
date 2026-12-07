@@ -43,6 +43,11 @@ func (a *app) checkReport(w http.ResponseWriter, r *http.Request) {
 func (a *app) startChecks(w http.ResponseWriter, r *http.Request) {
 	session := requestPrincipal(r)
 	visible := a.visibleVMs(session)
+	report := a.scheduleChecks(session, visible)
+	writeJSON(w, http.StatusAccepted, report)
+}
+
+func (a *app) scheduleChecks(session loginSession, visible []infra.VM) checkReport {
 	a.checks.mu.Lock()
 	if !a.checks.Running {
 		if a.checks.VMs == nil {
@@ -58,7 +63,7 @@ func (a *app) startChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	report := a.checks.forVMs(visible)
 	a.checks.mu.Unlock()
-	writeJSON(w, http.StatusAccepted, report)
+	return report
 }
 
 func (c *connectionChecks) forVMs(vms []infra.VM) checkReport {

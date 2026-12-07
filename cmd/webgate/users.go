@@ -16,6 +16,7 @@ import (
 )
 
 type userProfile struct {
+	Workspaces   []string `json:"workspaces,omitempty"`
 	Username     string   `json:"username"`
 	Name         string   `json:"name"`
 	Phone        string   `json:"phone"`
@@ -89,7 +90,7 @@ func (s *userStore) register(user registeredUser) error {
 	return s.saveLocked(user)
 }
 
-func (s *userStore) updateGrants(name string, ids []string) (bool, error) {
+func (s *userStore) updateGrants(name string, ids []string, spaces *[]string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, ok := s.data[name]
@@ -97,6 +98,10 @@ func (s *userStore) updateGrants(name string, ids []string) (bool, error) {
 		return false, errUserNotFound
 	}
 	removed := slices.ContainsFunc(user.VMIDs, func(id string) bool { return !slices.Contains(ids, id) })
+	if spaces != nil {
+		removed = removed || slices.ContainsFunc(user.Workspaces, func(name string) bool { return !slices.Contains(*spaces, name) })
+		user.Workspaces = *spaces
+	}
 	user.VMIDs = ids
 	return removed, s.saveLocked(user)
 }
@@ -208,14 +213,24 @@ func (a *app) listUsers(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
-	var input struct{ VMIDs *[]string }
+	var input struct{ VMIDs, Workspaces *[]string }
 	if err := readSizedJSON(w, r, &input, 512<<10); err != nil || input.VMIDs == nil {
 		writeError(w, http.StatusBadRequest, "접속을 허용할 VM 목록을 확인하세요")
 		return
 	}
+	knownSpaces := make(map[string]bool)
 	known := make(map[string]bool)
 	for _, vm := range a.store.List() {
+		knownSpaces[workspaceName(vm)] = true
 		known[vm.ID] = true
+	}
+	if input.Workspaces != nil {
+		for _, space := range *input.Workspaces {
+			if !knownSpaces[space] {
+				writeError(w, 400, "작업 공간을 확인하세요")
+				return
+			}
+		}
 	}
 	ids := make([]string, 0, len(*input.VMIDs))
 	for _, id := range *input.VMIDs {
@@ -228,7 +243,7 @@ func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	name := r.PathValue("username")
-	removed, err := a.users.updateGrants(name, ids)
+	removed, err := a.users.updateGrants(name, ids, input.Workspaces)
 	switch {
 	case errors.Is(err, errUserNotFound):
 		writeError(w, http.StatusNotFound, err.Error())

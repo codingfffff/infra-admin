@@ -53,7 +53,7 @@ func (a *app) visibleVMs(session loginSession) []infra.VM {
 	user, _ := a.users.find(session.user)
 	vms := make([]infra.VM, 0, len(user.VMIDs))
 	for _, vm := range all {
-		if slices.Contains(user.VMIDs, vm.ID) {
+		if slices.Contains(user.VMIDs, vm.ID) || slices.Contains(user.Workspaces, workspaceName(vm)) {
 			vms = append(vms, vm)
 		}
 	}
@@ -65,7 +65,18 @@ func (a *app) mayConnect(session loginSession, vmID string) bool {
 		return true
 	}
 	user, ok := a.users.find(session.user)
-	return ok && slices.Contains(user.VMIDs, vmID)
+	if !ok {
+		return false
+	}
+	if slices.Contains(user.VMIDs, vmID) {
+		return true
+	}
+	for _, vm := range a.store.List() {
+		if vm.ID == vmID {
+			return slices.Contains(user.Workspaces, workspaceName(vm))
+		}
+	}
+	return false
 }
 
 func (a *app) revokeUserSessions(username string) {
@@ -84,4 +95,11 @@ func sessionRole(user string) string {
 		return "admin"
 	}
 	return "user"
+}
+
+func workspaceName(vm infra.VM) string {
+	if vm.Workspace == "" {
+		return "기본"
+	}
+	return vm.Workspace
 }
