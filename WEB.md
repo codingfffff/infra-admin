@@ -33,7 +33,7 @@ VM의 SSH 서버에서 등록한 계정의 비밀번호 인증을 허용하고, 
 
 ## 터미널에서 VM 열기
 
-Windows에서는 `go build -o .\bin\infra-admin.exe .`, Mac에서는 `go build -o ./bin/infra-admin .`으로 빌드합니다. 프로젝트의 `bin` 디렉터리를 PATH에 추가합니다.
+Windows에서는 `go build -o .\bin\infra-admin.exe .`으로 빌드하고 프로젝트의 `bin` 디렉터리를 PATH에 추가합니다. macOS에서는 `bash ./scripts/install-macos-cli.sh`로 `~/.local/bin`에 설치하고 zsh에 PATH를 등록합니다. 전체 macOS 설치 스크립트에도 이 단계가 포함됩니다.
 
 ```sh
 infra-admin

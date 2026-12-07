@@ -65,7 +65,7 @@ npm --version
 
 ### 2. 코드 복제와 웹 서버 실행
 
-프로젝트를 저장할 폴더에서 터미널 명령을 실행합니다. 설치 스크립트는 웹 터미널 의존성을 설치한 뒤 `sudo`로 로컬 도메인과 포트 연결을 설정합니다. 웹 서버는 일반 계정으로 실행합니다.
+프로젝트를 저장할 폴더에서 터미널 명령을 실행합니다. 설치 스크립트는 웹 터미널 의존성과 CLI를 설치한 뒤 `sudo`로 로컬 도메인과 포트 연결을 설정합니다. 웹 서버는 일반 계정으로 실행합니다.
 
 ```sh
 git clone https://github.com/codingfffff/infra-admin.git sshm-web
@@ -76,18 +76,22 @@ go run ./cmd/webgate
 
 같은 Mac의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 터미널 창은 열어 둡니다. [http://infra-admin.com](http://infra-admin.com)
 
-### 3. CLI 빌드와 실행
+### 3. 어디서든 CLI 실행
 
-새 터미널을 열고 복제한 `sshm-web` 폴더에서 아래 명령을 실행합니다. Go는 설치된 도구의 대상 아키텍처에 맞는 실행 파일을 만듭니다.
+설치 스크립트가 `~/.local/bin/infra-admin`에 CLI를 설치하고 `~/.zshrc`에 PATH 설정을 추가합니다. 새 터미널을 열면 어떤 폴더에서든 `infra-admin`을 실행할 수 있습니다. 현재 zsh에 바로 적용하려면 아래 명령을 실행합니다.
 
-```sh
-mkdir -p ./bin
-go build -o ./bin/infra-admin .
-export PATH="$PWD/bin:$PATH"
+```zsh
+source "${ZDOTDIR:-$HOME}/.zshrc"
 infra-admin
 ```
 
-새 터미널에서도 명령을 쓰려면 zsh의 `~/.zshrc`에 `export PATH="/저장소의/절대경로/sshm-web/bin:$PATH"`를 실제 경로로 바꿔 추가합니다. macOS의 `/etc/hosts`를 동기화하려면 쓰기 권한과 동기화 설정이 필요합니다. [hosts 동기화](WEB.md#hosts-미리보기와-동기화)
+이미 설치했거나 Docker 서버에 연결할 CLI만 필요하다면 저장소 폴더에서 아래 명령만 실행합니다. Go가 필요하며 일반 사용자 계정으로 실행합니다.
+
+```sh
+bash ./scripts/install-macos-cli.sh
+```
+
+macOS의 `/etc/hosts`를 동기화하려면 쓰기 권한과 동기화 설정이 필요합니다. [hosts 동기화](WEB.md#hosts-미리보기와-동기화)
 
 ## Docker로 실행
 
@@ -118,7 +122,7 @@ docker run -d --name infra-console --restart unless-stopped -p 127.0.0.1:8788:87
 
 - `http://infra-admin.com`을 쓰려면 컨테이너 생성 시 `-e SSHM_WEB_PUBLIC_URL=http://infra-admin.com`을 추가합니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
 - **hosts에서 가져오기**로 컨테이너를 실행하는 컴퓨터의 파일을 읽으려면 hosts 파일을 읽기 전용으로 연결합니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
-- 호스트 컴퓨터에서 CLI를 사용하려면 `infra-admin login --user admin http://127.0.0.1:8788`로 로그인합니다. 도메인을 설정했다면 로그인 명령에도 `http://infra-admin.com`을 사용합니다.
+- macOS 호스트에서 CLI만 설치하려면 `bash ./scripts/install-macos-cli.sh`를 실행합니다. `infra-admin login --user admin http://127.0.0.1:8788`로 로그인합니다. 도메인을 설정했다면 로그인 명령에도 `http://infra-admin.com`을 사용합니다.
 
 ## 웹과 CLI 사용법
 
