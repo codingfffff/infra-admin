@@ -23,7 +23,7 @@ go run ./cmd/webgate
 
 실행 파일이 필요하면 Windows에서 `go build -o .\dist\windows-amd64\webgate.exe ./cmd/webgate`를 실행합니다. Mac에서는 `go build -o ./bin/webgate ./cmd/webgate`로 현재 Mac에 맞는 실행 파일을 빌드합니다. 웹 UI의 브라우저 의존성은 `npm ci`로 설치합니다.
 
-Windows와 macOS는 README의 설치 스크립트에서 로컬 주소 `http://infra-admin.com`을 등록합니다. 이후 기본 포트에서 서버를 실행하면 그 주소가 자동으로 활성화됩니다. macOS 설치 스크립트는 `launchd`에서 루프백 포트 80을 웹 서버 포트 8788로 전달하도록 설정합니다. 기존에 `infra-admin.com`이 다른 IP로 등록되어 있거나 포트 80을 다른 앱이 사용 중이면 먼저 해당 설정을 확인합니다. `http://127.0.0.1:8788`로도 접속할 수 있습니다. [운영체제별 설치 방법](README.md)
+Windows와 macOS 설치 스크립트는 hosts 파일에 `infra-admin.com`을 등록합니다. Windows는 `http://infra-admin.com`에서 열리고, macOS는 웹 서버 포트를 직접 사용하는 `http://infra-admin.com:8788`에서 열립니다. macOS에서 이전 버전의 전달 서비스를 없애려면 `sudo /bin/sh ./scripts/enable-local-domain-macos.sh`를 실행합니다. 기본 설정에서는 `http://127.0.0.1:8788`로도 접속할 수 있습니다. [운영체제별 설치 방법](README.md)
 
 ## VM 등록과 접속
 
@@ -52,7 +52,7 @@ infra-admin dev-api-01
 
 ## Docker에서 로컬 도메인과 hosts 파일
 
-호스트의 hosts 파일에 `127.0.0.1 infra-admin.com`을 등록하고, 컨테이너를 만들 때 `-e SSHM_WEB_PUBLIC_URL=http://infra-admin.com`을 추가합니다. macOS의 로컬 도메인 설정 스크립트를 사용했다면 `launchd`가 로컬 포트 80을 8788로 전달하므로 `-p 127.0.0.1:8788:8788`을 사용합니다. Windows처럼 별도 전달 서비스가 없는 환경에서는 로컬 포트 80이 비어 있을 때 `-p 127.0.0.1:80:8788`을 사용합니다. [Docker 포트 공개](https://docs.docker.com/engine/network/port-publishing/)
+호스트의 hosts 파일에 `127.0.0.1 infra-admin.com`을 등록합니다. macOS에서는 컨테이너를 만들 때 `-p 127.0.0.1:8788:8788 -e SSHM_WEB_PUBLIC_URL=http://infra-admin.com:8788`을 사용합니다. Windows에서 포트 번호 없이 열려면 로컬 포트 80이 비어 있을 때 `-p 127.0.0.1:80:8788 -e SSHM_WEB_PUBLIC_URL=http://infra-admin.com`을 사용합니다. [Docker 포트 공개](https://docs.docker.com/engine/network/port-publishing/)
 
 **hosts에서 가져오기**는 기본적으로 컨테이너 내부의 `/etc/hosts`를 읽습니다. 호스트 컴퓨터의 파일을 가져오려면 컨테이너를 만들 때 아래 두 인수를 추가합니다. macOS의 예시이며 Windows에서는 `source`를 실제 시스템 hosts 경로로 바꿉니다.
 

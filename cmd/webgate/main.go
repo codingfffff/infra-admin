@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +42,7 @@ type app struct {
 	hostDocuments   *infra.HostsDocuments
 	localCLI        managed.Client
 	origin          string
-	localHost       bool
+	localOrigin     string
 	assets          string
 	terminals       chan struct{}
 	mu              sync.Mutex
@@ -114,7 +115,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	localHost, localListener, err := setupLocalDomain(port, bindIP.IsLoopback() && origin == localOrigin)
+	aliasOrigin, localListener, err := setupLocalDomain(port, bindIP.IsLoopback() && origin == localOrigin, runtime.GOOS)
 	if err != nil {
 		return err
 	}
@@ -140,22 +141,22 @@ func run() error {
 	app := &app{
 		store: store, admin: admin, adminFile: adminFile, users: users, hostsToken: hostsToken, hostsWriteToken: hostsWriteToken, hostDocuments: hostDocuments,
 		localCLI: localCLI,
-		origin:   origin, localHost: localHost,
+		origin:   origin, localOrigin: aliasOrigin,
 		assets: envOr("SSHM_WEB_ASSETS", "node_modules"), sessions: make(map[string]loginSession),
 		terminals: make(chan struct{}, 16),
 	}
 	log.Printf("Infra Console %s (수신 %s)", app.origin, address)
 	server := &http.Server{Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10}
+	if aliasOrigin != "" {
+		log.Printf("로컬 도메인 %s", aliasOrigin)
+	}
 	if localListener != nil {
-		log.Printf("로컬 도메인 http://%s (수신 %s)", infra.LocalDomain, localListener.Addr())
 		go func() {
 			if err := server.Serve(localListener); !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("로컬 도메인 HTTP 서버: %v", err)
 			}
 		}()
-	} else if localHost {
-		log.Printf("로컬 도메인 http://%s (launchd에서 전달)", infra.LocalDomain)
 	}
 	return server.Serve(listener)
 }
@@ -166,8 +167,12 @@ func parsePublicOrigin(value, localOrigin string) (string, error) {
 		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return "", errors.New("SSHM_WEB_PUBLIC_URL에 경로 없는 서버 주소를 입력하세요")
 	}
+	localDomain := parsed.Scheme == "http" && strings.EqualFold(parsed.Hostname(), infra.LocalDomain)
+	if localDomain {
+		parsed.Host = strings.ToLower(parsed.Host)
+	}
 	origin := parsed.Scheme + "://" + parsed.Host
-	if parsed.Scheme != "https" && origin != localOrigin && origin != "http://"+infra.LocalDomain {
+	if parsed.Scheme != "https" && origin != localOrigin && !localDomain {
 		return "", errors.New("SSHM_WEB_PUBLIC_URL의 외부 주소에는 HTTPS를 사용하세요")
 	}
 	return origin, nil
@@ -257,8 +262,8 @@ func (a *app) routes() http.Handler {
 }
 
 func (a *app) requestOrigin(r *http.Request) string {
-	if a.localHost && strings.EqualFold(r.Host, infra.LocalDomain) {
-		return "http://" + infra.LocalDomain
+	if _, localHost, ok := strings.Cut(a.localOrigin, "://"); ok && strings.EqualFold(r.Host, localHost) {
+		return a.localOrigin
 	}
 	_, primaryHost, _ := strings.Cut(a.origin, "://")
 	if strings.EqualFold(r.Host, primaryHost) {

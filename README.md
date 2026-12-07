@@ -65,7 +65,7 @@ npm --version
 
 ### 2. 코드 복제와 웹 서버 실행
 
-프로젝트를 저장할 폴더에서 터미널 명령을 실행합니다. 설치 스크립트는 웹 터미널 의존성과 CLI를 설치한 뒤 `sudo`로 로컬 도메인과 포트 연결을 설정합니다. 웹 서버는 일반 계정으로 실행합니다.
+프로젝트를 저장할 폴더에서 터미널 명령을 실행합니다. 설치 스크립트는 웹 터미널 의존성과 CLI를 설치한 뒤 `sudo`로 로컬 도메인을 등록합니다. 웹 서버는 일반 계정으로 실행합니다.
 
 ```sh
 git clone https://github.com/codingfffff/infra-admin.git sshm-web
@@ -74,7 +74,13 @@ bash ./scripts/install-macos.sh
 go run ./cmd/webgate
 ```
 
-같은 Mac의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 터미널 창은 열어 둡니다. [http://infra-admin.com](http://infra-admin.com)
+같은 Mac의 브라우저에서 주소를 열고 첫 관리자 계정을 등록합니다. 서버 로그가 나오는 터미널 창은 열어 둡니다. [http://infra-admin.com:8788](http://infra-admin.com:8788)
+
+이전 버전에서 80번 포트 전달을 이미 설정했다면 업데이트 후 아래 명령을 한 번 실행합니다. 기존 Infra Console 전달 서비스를 정리한 뒤 웹 서버를 다시 시작합니다.
+
+```sh
+sudo /bin/sh ./scripts/enable-local-domain-macos.sh
+```
 
 ### 3. 어디서든 CLI 실행
 
@@ -120,9 +126,9 @@ docker run -d --name infra-console --restart unless-stopped -p 127.0.0.1:8788:87
 
 ### Docker에서 로컬 도메인과 hosts 파일 사용
 
-- `http://infra-admin.com`을 쓰려면 컨테이너 생성 시 `-e SSHM_WEB_PUBLIC_URL=http://infra-admin.com`을 추가합니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
+- 로컬 도메인을 쓰려면 컨테이너를 만들 때 `SSHM_WEB_PUBLIC_URL`을 실제 접속 주소로 설정합니다. macOS의 기본 주소는 `http://infra-admin.com:8788`입니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
 - **hosts에서 가져오기**로 컨테이너를 실행하는 컴퓨터의 파일을 읽으려면 hosts 파일을 읽기 전용으로 연결합니다. [운영 안내](WEB.md#docker에서-로컬-도메인과-hosts-파일)
-- macOS 호스트에서 CLI만 설치하려면 `bash ./scripts/install-macos-cli.sh`를 실행합니다. `infra-admin login --user admin http://127.0.0.1:8788`로 로그인합니다. 도메인을 설정했다면 로그인 명령에도 `http://infra-admin.com`을 사용합니다.
+- macOS 호스트에서 CLI만 설치하려면 `bash ./scripts/install-macos-cli.sh`를 실행합니다. `infra-admin login --user admin http://127.0.0.1:8788`로 로그인합니다. 도메인을 설정했다면 로그인 명령에도 `http://infra-admin.com:8788`처럼 브라우저에서 사용하는 주소를 입력합니다.
 
 ## 웹과 CLI 사용법
 

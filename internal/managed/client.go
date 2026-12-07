@@ -49,8 +49,8 @@ func dialLocal(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if host == infra.LocalDomain && port == "80" {
-		addr = "127.0.0.1:80"
+	if strings.EqualFold(host, infra.LocalDomain) {
+		addr = net.JoinHostPort("127.0.0.1", port)
 	} else if !net.ParseIP(host).IsLoopback() {
 		return nil, errors.New("HTTP 연결에는 로컬 주소를 사용하세요")
 	}
@@ -63,11 +63,16 @@ func VerifyURL(value string) (string, error) {
 		(uri.Path != "" && uri.Path != "/") || uri.RawQuery != "" || uri.ForceQuery || uri.Fragment != "" {
 		return "", errors.New("SSHM Web 서버 주소를 확인하세요")
 	}
-	if strings.EqualFold(uri.Host, infra.LocalDomain) {
+	localDomain := strings.EqualFold(uri.Hostname(), infra.LocalDomain)
+	if localDomain {
+		port := uri.Port()
 		uri.Host = infra.LocalDomain
+		if port != "" {
+			uri.Host = net.JoinHostPort(uri.Host, port)
+		}
 	}
 	if uri.Scheme != "https" && (uri.Scheme != "http" ||
-		(!net.ParseIP(uri.Hostname()).IsLoopback() && uri.Host != infra.LocalDomain)) {
+		(!net.ParseIP(uri.Hostname()).IsLoopback() && !localDomain)) {
 		return "", errors.New("원격 서버에는 HTTPS 주소를 사용하세요")
 	}
 	return uri.Scheme + "://" + uri.Host, nil

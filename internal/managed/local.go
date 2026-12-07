@@ -58,8 +58,12 @@ func LoadLocalCLI() (Client, error) {
 	if err != nil && !errors.Is(err, ErrLoginRequired) {
 		return Client{}, err
 	}
-	if err == nil && (profile.Role == "user" || (!isLocalProfileURL(profile.URL) && profile.URL != "http://"+infra.LocalDomain)) {
-		return profile, nil
+	if err == nil {
+		target, _ := url.Parse(profile.URL) // Load validates the profile URL.
+		localDomain := target.Scheme == "http" && target.Hostname() == infra.LocalDomain
+		if profile.Role == "user" || (!isLocalProfileURL(profile.URL) && !localDomain) {
+			return profile, nil
+		}
 	}
 	path, pathErr := localProfilePath()
 	if pathErr != nil {
