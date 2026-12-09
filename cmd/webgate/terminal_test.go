@@ -20,6 +20,34 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestCLIShellSurvivesExpiryButHonorsRevocation(t *testing.T) {
+	a := &app{sessions: make(map[string]loginSession)}
+	token, ok := a.startSession(httptest.NewRecorder(), true, "tester")
+	if !ok {
+		t.Fatal("login failed")
+	}
+	session := a.sessions[token]
+	ctx, closeShell := a.terminalContext(session, token, true)
+	defer closeShell()
+	if _, limited := ctx.Deadline(); limited {
+		t.Fatal("CLI shell has a time limit")
+	}
+	expired := a.sessions[token]
+	expired.expires = time.Now().Add(-time.Second)
+	a.sessions[token] = expired
+	if _, ok := a.findSession(token, true); ok {
+		t.Fatal("expired credential accepted")
+	}
+	a.startSession(httptest.NewRecorder(), true, "another-user")
+	if ctx.Err() != nil {
+		t.Fatal("active shell closed on expiry")
+	}
+	a.revokeUserSessions("tester")
+	if ctx.Err() == nil {
+		t.Fatal("revoked shell still open")
+	}
+}
+
 func TestSavedPasswordSSH(t *testing.T) {
 	const adminPassword = "temporary-admin-password"
 	const vmPassword = "temporary-vm-password"

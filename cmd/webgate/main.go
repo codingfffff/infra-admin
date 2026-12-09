@@ -56,10 +56,12 @@ type app struct {
 }
 
 type loginSession struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	cli    bool
-	user   string
+	expires    time.Time
+	openShells int
+	ctx        context.Context
+	cancel     context.CancelFunc
+	cli        bool
+	user       string
 }
 
 func main() {
@@ -344,7 +346,11 @@ func (a *app) findSession(value string, cli bool) (loginSession, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	session, ok := a.sessions[value]
-	return session, ok && session.cli == cli && session.ctx.Err() == nil
+	return session, ok && session.cli == cli && session.valid()
+}
+
+func (s loginSession) valid() bool {
+	return s.ctx.Err() == nil && (s.expires.IsZero() || time.Now().Before(s.expires))
 }
 
 func (a *app) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -405,7 +411,8 @@ func (a *app) startSession(w http.ResponseWriter, cli bool, user string) (string
 	defer a.mu.Unlock()
 	count := 0
 	for key, session := range a.sessions {
-		if session.ctx.Err() != nil {
+		if !session.valid() && session.openShells == 0 {
+			session.cancel()
 			delete(a.sessions, key)
 		} else if session.user == user {
 			count++
@@ -415,8 +422,14 @@ func (a *app) startSession(w http.ResponseWriter, cli bool, user string) (string
 		writeError(w, http.StatusTooManyRequests, "활성 로그인 세션이 너무 많습니다")
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sessionDuration)
-	a.sessions[token] = loginSession{ctx: ctx, cancel: cancel, cli: cli, user: user}
+	session := loginSession{cli: cli, user: user}
+	if cli {
+		session.expires = time.Now().Add(sessionDuration)
+		session.ctx, session.cancel = context.WithCancel(context.Background())
+	} else {
+		session.ctx, session.cancel = context.WithTimeout(context.Background(), sessionDuration)
+	}
+	a.sessions[token] = session
 	return token, true
 }
 

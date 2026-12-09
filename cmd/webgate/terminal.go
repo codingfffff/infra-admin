@@ -92,7 +92,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(64 << 10)
-	ctx, cancel := context.WithTimeout(session.ctx, 2*time.Hour)
+	ctx, cancel := a.terminalContext(session, bearer(r), cli && r.URL.Query().Get("forward") == "")
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stop()
@@ -127,6 +127,9 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		stopSSH := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stopSSH()
 		a.activity.update(id, "접속 중", false)
+		if cli && forwardPort == "" {
+			go keepShellAlive(ctx, client, ws)
+		}
 		if cli && forwardPort != "" {
 			err = forwardSSH(client, conn, ws, forwardPort)
 		} else {
@@ -141,6 +144,62 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 			message = infra.ErrHostKeyChanged.Error()
 		}
 		output.status("error", message)
+	}
+}
+
+func (a *app) terminalContext(session loginSession, token string, interactiveCLI bool) (context.Context, context.CancelFunc) {
+	if !interactiveCLI {
+		deadline := time.Now().Add(2 * time.Hour)
+		if !session.expires.IsZero() && session.expires.Before(deadline) {
+			deadline = session.expires
+		}
+		return context.WithDeadline(session.ctx, deadline)
+	}
+	ctx, cancel := context.WithCancel(session.ctx)
+	if session.expires.IsZero() { // Local OS credential
+		return ctx, cancel
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, ok := a.sessions[token]
+	if !ok || !current.valid() {
+		cancel()
+		return ctx, cancel
+	}
+	current.openShells++
+	a.sessions[token] = current
+	return ctx, func() {
+		cancel()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if current, ok := a.sessions[token]; ok {
+			current.openShells--
+			a.sessions[token] = current
+			if current.openShells == 0 && !current.valid() {
+				current.cancel()
+				delete(a.sessions, token)
+			}
+		}
+	}
+}
+
+func keepShellAlive(ctx context.Context, client *ssh.Client, ws *websocket.Conn) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+				_ = ws.Close()
+				return
+			}
+			if _, _, err := client.SendRequest("keepalive@openssh.com", false, nil); err != nil {
+				_ = client.Close()
+				return
+			}
+		}
 	}
 }
 
