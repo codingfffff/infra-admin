@@ -99,6 +99,12 @@ func (m Model) connectionLabel(id string) string {
 		return "● 키 변경"
 	case "error":
 		return "● 접속 불가"
+	case "dns_failed":
+		return "● DNS 실패"
+	case "refused":
+		return "● 연결 거부"
+	case "timeout":
+		return "● 시간 초과"
 	case "pending":
 		return "◌ 확인 중"
 	default:

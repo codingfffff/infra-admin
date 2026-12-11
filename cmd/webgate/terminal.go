@@ -168,7 +168,7 @@ func (a *app) terminalContext(session loginSession, token string, interactiveCLI
 	}
 	current.openShells++
 	a.sessions[token] = current
-	return ctx, func() {
+	return ctx, sync.OnceFunc(func() {
 		cancel()
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -180,7 +180,7 @@ func (a *app) terminalContext(session loginSession, token string, interactiveCLI
 				delete(a.sessions, token)
 			}
 		}
-	}
+	})
 }
 
 func keepShellAlive(ctx context.Context, client *ssh.Client, ws *websocket.Conn) {

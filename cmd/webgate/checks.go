@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/infra"
@@ -118,10 +121,23 @@ func (a *app) checkVM(parent context.Context, id string) string {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	client, _, err := openSSH(ctx, vm, password, a.hostKeyCallback(vm))
-	switch {
-	case err == nil:
+	if err == nil {
 		_ = client.Close()
 		return "ok"
+	}
+	return failedCheck(ctx, err)
+}
+
+func failedCheck(ctx context.Context, err error) string {
+	var dns *net.DNSError
+	var network net.Error
+	switch {
+	case errors.As(err, &dns):
+		return "dns_failed"
+	case errors.Is(err, syscall.ECONNREFUSED) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061)): // WSAECONNREFUSED
+		return "refused"
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout():
+		return "timeout"
 	case errors.Is(err, infra.ErrHostKeyChanged):
 		return "key_changed"
 	case strings.Contains(err.Error(), "unable to authenticate"):

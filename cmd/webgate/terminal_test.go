@@ -48,6 +48,31 @@ func TestCLIShellSurvivesExpiryButHonorsRevocation(t *testing.T) {
 	}
 }
 
+func TestCLIReloginKeepsSiblingShells(t *testing.T) {
+	a := &app{sessions: make(map[string]loginSession)}
+	token, _ := a.startSession(httptest.NewRecorder(), true, "tester")
+	session := a.sessions[token]
+	_, first := a.terminalContext(session, token, true)
+	second, closeSecond := a.terminalContext(session, token, true)
+	defer closeSecond()
+	next, ok := a.issueSession(httptest.NewRecorder(), true, "tester", token)
+	if !ok || next == token {
+		t.Fatal("credential rotation failed")
+	}
+	if _, ok := a.findSession(token, true); ok {
+		t.Fatal("old credential still accepted")
+	}
+	first()
+	first()
+	if second.Err() != nil || a.sessions[token].openShells != 1 {
+		t.Fatal("closing one shell affected its sibling")
+	}
+	a.revokeUserSessions("tester")
+	if second.Err() == nil {
+		t.Fatal("revocation missed shell from previous login")
+	}
+}
+
 func TestSavedPasswordSSH(t *testing.T) {
 	const adminPassword = "temporary-admin-password"
 	const vmPassword = "temporary-vm-password"

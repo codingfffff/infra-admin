@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -142,6 +143,49 @@ func newManagedCommand(name string) *cobra.Command {
 		return fmt.Errorf("VM을 찾을 수 없습니다")
 	}}
 	managedCmd.AddCommand(forward)
+	list := &cobra.Command{
+		Use: "list", Short: "접근 가능한 VM의 주소와 최근 연결 상태를 JSON으로 출력", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := loadClient()
+			if err != nil {
+				return err
+			}
+			vms, err := client.VMs(cmd.Context())
+			if err != nil {
+				return err
+			}
+			report, err := client.CheckVMs(cmd.Context(), false)
+			if err != nil {
+				return err
+			}
+			type entry struct {
+				Alias     string `json:"alias"`
+				Address   string `json:"address"`
+				Port      int    `json:"port"`
+				Workspace string `json:"workspace"`
+				Status    string `json:"status"`
+			}
+			rows := []entry{}
+			for _, vm := range vms {
+				if !selectedWorkspace(vm) {
+					continue
+				}
+				status := report.VMs[vm.ID].Status
+				if status == "" {
+					status = "unknown"
+				}
+				space := vm.Workspace
+				if space == "" {
+					space = "기본"
+				}
+				rows = append(rows, entry{vm.Alias, vm.Address, vm.Port, space, status})
+			}
+			encoder := json.NewEncoder(cmd.OutOrStdout())
+			encoder.SetIndent("", "  ")
+			return encoder.Encode(rows)
+		},
+	}
+	managedCmd.AddCommand(list)
 	managedCmd.AddCommand(loginCmd, connectCmd, hostsCmd)
 	return managedCmd
 }

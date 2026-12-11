@@ -100,9 +100,11 @@
       </section>
       <div class="inventory">
         <div class="filters">
-          <label>작업 공간<select id="space-filter"></select></label><label class="search"><span class="sr-only">VM 검색</span><input id="search" type="search" placeholder="별칭, 주소, 태그 검색"></label>
-          <label class="tag-filter"><span class="sr-only">태그 필터</span><select id="tag-filter"><option value="">모든 태그</option></select></label>
+          <label class="search">VM 검색<input id="search" type="search" placeholder="이름, 주소, 담당자, 태그"></label>
+          <label>작업 공간<select id="space-filter"></select></label>
+          <label class="tag-filter">태그<select id="tag-filter"><option value="">모든 태그</option></select></label>
         </div>
+        <div class="inventory-tools"><label>정렬 <select id="vm-sort"><option value="group">그룹순</option><option value="alias">이름순</option><option value="failure">연결 실패 우선</option></select></label><button id="reset-filters" type="button" hidden>필터 초기화</button></div>
         <p class="error notice" id="page-error" role="alert" hidden></p>
         <p class="notice" id="check-summary" role="status" hidden></p>
         <div class="table-wrap">
@@ -152,7 +154,7 @@
         <p id="users-message" role="status" hidden></p>
       </section>
     </main>
-    <main class="content" id="activity-page" hidden><header class="page-header"><h1>접속 이력 · 세션</h1><label><input id="active-only" type="checkbox"> 진행 중만</label></header><p id="activity-error" role="alert"></p><div class="inventory table-wrap"><table><thead><tr><th>VM</th><th>사용자</th><th>경로</th><th>시작</th><th>종료</th><th>상태</th><th></th></tr></thead><tbody id="activity-rows"></tbody></table><p id="activity-empty" class="empty">접속 기록이 없습니다.</p></div></main>
+    <main class="content" id="activity-page" hidden><header class="page-header"><h1>접속 이력 · 세션</h1><label><input id="active-only" type="checkbox"> 진행 중만</label></header><div class="activity-tools"><label>이력 검색<input id="activity-search" type="search" placeholder="VM, 사용자, 상태"></label><label>접속 경로<select id="activity-channel"><option value="">모든 경로</option><option>웹</option><option>CLI</option><option>CLI 포워딩</option></select></label></div><p id="activity-error" role="alert"></p><div class="inventory table-wrap"><table><thead><tr><th>VM</th><th>사용자</th><th>경로</th><th>시작</th><th>종료</th><th>상태</th><th></th></tr></thead><tbody id="activity-rows"></tbody></table><p id="activity-empty" class="empty">접속 기록이 없습니다.</p></div></main>
   </div>
   <dialog id="detail-dialog"><form id="private-form" class="dialog-body"><header class="dialog-header"><h2 id="detail-title"></h2><button type="button" data-close="detail-dialog" aria-label="닫기">×</button></header><dl id="detail-values"></dl><label>접속 네트워크<select id="detail-network"></select></label><button type="button" class="primary" id="detail-connect">터미널 열기</button><h3>내 SSH 계정</h3><label>SSH 사용자<input name="username" autocomplete="off" required></label><label>SSH 비밀번호<input id="private-password" name="password" type="password" autocomplete="new-password" required></label><div><button>내 계정 저장</button> <button type="button" id="private-remove">기본 계정 사용</button></div><p id="private-message" role="status"></p></form></dialog>
 

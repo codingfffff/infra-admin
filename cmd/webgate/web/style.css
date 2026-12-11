@@ -165,3 +165,35 @@ dialog::backdrop { background: #111b30a0; }
 .filters{align-items:end;flex-wrap:wrap}
 .filters>label{min-width:0}
 @media(max-width:600px){.filters>label{flex:1 1 100%}.metrics{gap:6px}.metrics>div,.metrics>button{padding:10px;font-size:13px}}
+
+/* Shared surfaces for the inventory, activity log and settings. */
+:root { --nav:#182530; --blue:#086b61; --line:#d6dfdf; --muted:#53666d; background:#f2f5f4; color:#20333b; }
+.content { min-width:0; }
+.sidebar { background:linear-gradient(155deg,#1d343b 0%,#162730 55%,#13222b 100%); }
+.sidebar .brand { padding-bottom:22px; border-bottom:1px solid #ffffff25; }
+.section-nav a[aria-current="page"] { background:#284b4d; box-shadow:inset 3px 0 #72ddbe; }
+.page-header h1 { font-weight:750; font-size:clamp(27px,3vw,38px); line-height:1.2; }
+.page-header p { margin-top:6px; }
+.metrics { grid-template-columns:1.2fr 1fr 1fr; }
+.metrics > div,.metrics > button { position:relative; padding:20px 24px; overflow:hidden; }
+.metrics > :first-child { color:#d2eae4; background:linear-gradient(115deg,#124643,#20675c); border-color:#1c5a51; }
+.metrics > :first-child strong { color:white; }
+.metrics > :nth-child(2),.metrics > :nth-child(3) { border-top:3px solid #48a895; }
+.metrics > :nth-child(3) { border-top-color:#c68a45; }
+.metrics strong { margin-top:8px; letter-spacing:-.055em; }
+.filters,.activity-tools { background:#fcfdfc; display:flex; gap:14px; flex-wrap:wrap; padding:18px; }
+.filters label,.activity-tools label { display:grid; gap:4px; font-weight:650; font-size:12px; color:#496269; }
+.filters label.search,.activity-tools label:first-child { flex:1 1 220px; }
+.filters input,.filters select,.activity-tools input,.activity-tools select { height:40px; font-size:14px; font-weight:450; }
+.activity-tools { border:1px solid var(--line); border-radius:12px; margin-bottom:14px; }
+.inventory-tools { display:flex; align-items:center; justify-content:space-between; gap:12px; border-top:1px solid var(--line); padding:6px 16px; min-height:44px; }
+.inventory-tools label { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); }
+.inventory-tools select { width:auto; border:0; font-weight:600; padding:4px; }
+.inventory-tools button { font-size:12px; padding:3px 8px; }
+.inventory table th { background:#eaf0ef; color:#435b61; font-size:12px; }
+.inventory tbody tr:hover { background:#f1f8f6; }
+#inventory-table td:first-child { font-weight:700; }
+.check-timeout,.check-refused,.check-dns_failed { background:#fff0dc; color:#884518; }
+#detail-values { background:#f2f6f5; border-radius:10px; padding:16px; }
+@media(min-width:741px){.sidebar{position:sticky;top:0;height:100dvh;overflow:auto}}
+@media(max-width:740px){.sidebar .brand{padding-bottom:0;border:0}.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.metrics>div,.metrics>button{padding:12px}.filters,.activity-tools{padding:12px;gap:8px}.activity-tools label{flex:1 1 150px}}

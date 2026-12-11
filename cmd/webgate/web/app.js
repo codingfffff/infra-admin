@@ -1,3 +1,13 @@
+const checkLabels = {unknown:'미확인',pending:'확인 중',ok:'접속 가능',error:'접속 실패',auth_failed:'인증 실패',key_changed:'서버 키 변경',timeout:'시간 초과',refused:'연결 거부',dns_failed:'DNS 실패'};
+const checkAdvice = {
+  dns_failed:'웹 서버에서 등록한 DNS 이름을 해석할 수 있는지 확인하세요.',
+  timeout:'웹 서버에서 VM으로 가는 네트워크 경로와 방화벽을 확인하세요.',
+  refused:'VM의 SSH 서비스가 실행 중인지, 등록한 포트에서 수신 중인지 확인하세요.',
+  auth_failed:'등록된 기본 SSH 계정과 비밀번호를 확인하세요.',
+  key_changed:'서버 담당자에게 SSH 호스트 키가 바뀌었는지 확인하세요.',
+  error:'등록 주소와 SSH 서비스 상태를 확인하세요.'
+};
+let activityEvents = [];
 const byId = id => document.getElementById(id);
 const state = { vms: [], groups: [], group: '', editId: '', terminal: null, checks: null, document: null, role: '', users: [] };
 const ungrouped = '미분류';
@@ -67,6 +77,9 @@ async function api(route, options = {}) {
 function showLogin(message = '') {
   clearTimeout(checkTimer);
   clearInterval(hostsTimer);
+  activityEvents=[];
+  byId('activity-search').value='';byId('activity-channel').value='';byId('active-only').checked=false;
+  byId('activity-rows').replaceChildren();
   byId('space-filter').replaceChildren();
   byId('filter-failed').setAttribute('aria-pressed','false');
   if(byId("detail-dialog").open) byId("detail-dialog").close();
@@ -309,9 +322,15 @@ function render() {
 
   const query = search.value.trim().toLocaleLowerCase();
   const visible = scoped.filter(vm => (!state.group || vm.group === state.group)
-    && (byId('filter-failed').getAttribute('aria-pressed')!=='true' || ['error','key_changed','auth_failed'].includes(state.checks?.vms?.[vm.id]?.status))
+    && (byId('filter-failed').getAttribute('aria-pressed')!=='true' || Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status))
     && (!tagFilter.value || vm.tags.includes(tagFilter.value))
-    && [vm.alias, vm.address, vm.username, vm.group, ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
+    && [vm.alias, vm.address, vm.username, vm.group, vm.owner || '', vm.workspace || '기본', ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
+  const order = byId('vm-sort').value;
+  if (order !== 'group') {
+    const priority = vm => Number(Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status));
+    visible.sort((a,b) => (order === 'failure' ? priority(b)-priority(a) : 0) || a.alias.localeCompare(b.alias,'ko',{numeric:true}));
+  }
+  byId('reset-filters').hidden = !(query || state.group || spaces.value || tagFilter.value || byId('filter-failed').getAttribute('aria-pressed')==='true');
   byId('summary').textContent = (state.group ? state.group + ' · ' : '') + visible.length + '개 VM';
   byId('vms').replaceChildren(...visible.map(vmRow));
   byId('inventory-table').hidden = visible.length === 0;
@@ -344,8 +363,7 @@ function vmRow(vm) {
   cell.append(actions);
   const check = state.checks?.vms?.[vm.id];
   const status = check?.status || 'unknown';
-  const statusLabel = { unknown: '미확인', pending: '확인 중', ok: '접속 가능', error: '접속 실패',
-    auth_failed: '인증 실패', key_changed: '서버 키 변경' }[status] || '미확인';
+  const statusLabel = checkLabels[status] || checkLabels.unknown;
   const badge = element('span', statusLabel, 'check-status check-' + status);
   if (check?.checkedAt) badge.title = new Date(check.checkedAt).toLocaleString('ko-KR');
   const statusCell = document.createElement('td');
@@ -781,8 +799,16 @@ byId('space-filter').onchange=render;
 async function loadActivity(){
  const events=await api('activity');
  if(byId('activity-page').hidden || byId('workspace').hidden)return;
+ activityEvents=events;
+ renderActivity();
+}
+function renderActivity(){
+ const query=byId('activity-search').value.trim().toLocaleLowerCase();
+ const channel=byId('activity-channel').value;
  const rows=[];
- for(const item of events){
+ for(const item of activityEvents){
+ if(channel && item.Channel!==channel)continue;
+ if(query && ![item.VM,item.User,item.Status].some(value=>value.toLocaleLowerCase().includes(query)))continue;
  const active=!item.Ended && ['접속 중','연결 중'].includes(item.Status);
  if(byId('active-only').checked && !active)continue;
  const row=element('tr');
@@ -793,12 +819,23 @@ async function loadActivity(){
  }
  byId('activity-rows').replaceChildren(...rows);byId('activity-empty').hidden=rows.length>0;
 }
-byId('active-only').onchange=()=>loadActivity().catch(e=>handleError('activity-error',e));
+byId('active-only').onchange=renderActivity;
+byId('activity-search').oninput=renderActivity;
+byId('activity-channel').onchange=renderActivity;
+byId('vm-sort').onchange=render;
+byId('reset-filters').onclick=()=>{
+ state.group=''; search.value=''; tagFilter.value=''; byId('space-filter').value='';
+ byId('filter-failed').setAttribute('aria-pressed','false');render();search.focus();
+};
 function showDetail(vm){
  const form=byId('private-form');
  form.reset();form.dataset.vm=vm.id;byId('private-message').textContent='';
  byId('detail-title').textContent=vm.alias;
  const detail=byId('detail-values');detail.replaceChildren();
+ const check=state.checks?.vms?.[vm.id];
+ detail.append(element('dt','기본 연결 상태'),element('dd',checkLabels[check?.status] || checkLabels.unknown));
+ if(check?.checkedAt) detail.append(element('dt','마지막 확인'),element('dd',new Date(check.checkedAt).toLocaleString('ko-KR')));
+ if(checkAdvice[check?.status]) detail.append(element('dt','확인할 항목'),element('dd',checkAdvice[check.status]));
  for(const [label,value] of [['작업 공간',vm.workspace||'기본'],['그룹',vm.group],['담당자',vm.owner],['기본 접속 주소',vm.address+':'+vm.port],['VPN 주소',vm.vpnAddress],['운영 메모',vm.notes]])detail.append(element('dt',label),element('dd',value||'—'));
  const network=byId('detail-network');network.replaceChildren(new Option('기본 네트워크',''));
  if(vm.vpnAddress)network.add(new Option('VPN','vpn'));

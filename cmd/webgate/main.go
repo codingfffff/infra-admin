@@ -390,18 +390,17 @@ func (a *app) cliLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.authenticate(w, r, func(user string) {
-		if previous := bearer(r); previous != "" {
-			if _, ok := a.findSession(previous, true); ok {
-				a.revoke(previous)
-			}
-		}
-		if token, ok := a.startSession(w, true, user); ok {
+		if token, ok := a.issueSession(w, true, user, bearer(r)); ok {
 			writeJSON(w, http.StatusOK, map[string]string{"token": token, "role": sessionRole(user)})
 		}
 	})
 }
 
 func (a *app) startSession(w http.ResponseWriter, cli bool, user string) (string, bool) {
+	return a.issueSession(w, cli, user, "")
+}
+
+func (a *app) issueSession(w http.ResponseWriter, cli bool, user, previous string) (string, bool) {
 	token, err := infra.RandomToken(32)
 	if err != nil {
 		writeStoreError(w, err)
@@ -410,17 +409,30 @@ func (a *app) startSession(w http.ResponseWriter, cli bool, user string) (string
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	count := 0
+	active := 0
 	for key, session := range a.sessions {
 		if !session.valid() && session.openShells == 0 {
 			session.cancel()
 			delete(a.sessions, key)
-		} else if session.user == user {
-			count++
+		} else if session.valid() && !(key == previous && session.cli) {
+			active++
+			if session.user == user {
+				count++
+			}
 		}
 	}
-	if count >= 16 || (user != "" && len(a.sessions) >= 512) {
+	if count >= 16 || (user != "" && active >= 512) {
 		writeError(w, http.StatusTooManyRequests, "활성 로그인 세션이 너무 많습니다")
 		return "", false
+	}
+	if old, ok := a.sessions[previous]; ok && old.cli {
+		if old.user == user && old.openShells > 0 {
+			old.expires = time.Now()
+			a.sessions[previous] = old
+		} else {
+			old.cancel()
+			delete(a.sessions, previous)
+		}
 	}
 	session := loginSession{cli: cli, user: user}
 	if cli {
