@@ -13,6 +13,14 @@
 </head>
 <body>
   <main id="login" class="login" hidden>
+    <div class="login-visual">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
+      <div class="login-intro">
+        <p class="login-headline">인프라를<br>한곳에서 관리하세요.</p>
+        <p>가상 머신, SSH 접속, 사용자 권한을 관리합니다.</p>
+      </div>
+      <div class="network-art" aria-hidden="true"><i></i><i></i><i></i><i></i><span>›_</span></div>
+    </div>
     <form id="login-form" class="login-card" hidden>
       <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
       <h1>로그인</h1>
@@ -58,21 +66,21 @@
     <aside class="sidebar">
       <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
       <nav class="section-nav" aria-label="관리 화면">
-        <a href="#vms" id="vm-nav">가상 머신</a>
-        <a href="#activity" id="activity-nav">접속 이력 · 세션</a>
-        <a href="#hosts" id="hosts-nav">hosts 파일</a>
+        <a href="#vms" id="vm-nav"><span aria-hidden="true">▤</span>가상 머신</a>
+        <a href="#activity" id="activity-nav"><span aria-hidden="true">◷</span>접속 이력 · 세션</a>
+        <a href="#hosts" id="hosts-nav"><span aria-hidden="true">≡</span>hosts 파일</a>
       </nav>
       <nav id="group-nav" aria-label="VM 그룹">
         <h2>VM 그룹</h2>
         <div id="groups" class="groups"></div>
       </nav>
       <div class="account-actions">
-        <a href="#settings" id="settings-nav">설정</a>
-        <button id="logout" type="button">로그아웃</button>
+        <a href="#settings" id="settings-nav"><span aria-hidden="true">⚙</span>설정</a>
+        <button id="logout" type="button"><span aria-hidden="true">↪</span>로그아웃</button>
       </div>
     </aside>
     <main id="vm-page" class="content">
-      <header class="page-header">
+      <header class="page-header dashboard-header">
         <div><h1>가상 머신</h1><p id="summary"></p></div>
         <div class="page-actions">
           <button id="manage-groups" type="button" aria-controls="group-management" aria-expanded="false" hidden>그룹 관리</button>
@@ -81,7 +89,11 @@
           <button class="primary" id="new-vm" type="button">+ VM 등록</button>
         </div>
       </header>
-      <div class="metrics" aria-label="인프라 현황"><div>등록 VM<strong id="metric-total">0</strong></div><div>접속 가능<strong id="metric-ok">0</strong></div><button type="button" id="filter-failed" aria-pressed="false">확인 필요<strong id="metric-fail">0</strong></button></div>
+      <div class="metrics" aria-label="인프라 현황">
+        <div><span class="metric-icon" aria-hidden="true">▤</span><span class="metric-label">등록 VM</span><strong id="metric-total">0</strong></div>
+        <div><span class="metric-icon" aria-hidden="true">✓</span><span class="metric-label">접속 가능</span><strong id="metric-ok">0</strong></div>
+        <button type="button" id="filter-failed" aria-pressed="false"><span class="metric-icon" aria-hidden="true">!</span><span class="metric-label">확인 필요</span><strong id="metric-fail">0</strong></button>
+      </div>
       <section id="group-management" class="group-management" aria-labelledby="group-management-title" hidden>
         <header class="panel-header">
           <h2 id="group-management-title">그룹 관리</h2>
@@ -99,6 +111,7 @@
         <p class="error" id="groups-error" role="alert" hidden></p>
       </section>
       <div class="inventory">
+        <div class="inventory-heading"><h2>VM 목록</h2></div>
         <div class="filters">
           <label class="search">VM 검색<input id="search" type="search" placeholder="이름, 주소, 담당자, 태그"></label>
           <label>작업 공간<select id="space-filter"></select></label>
@@ -106,11 +119,12 @@
         </div>
         <div class="inventory-tools"><label>정렬 <select id="vm-sort"><option value="group">그룹순</option><option value="alias">이름순</option><option value="failure">연결 실패 우선</option></select></label><button id="reset-filters" type="button" hidden>필터 초기화</button></div>
         <p class="error notice" id="page-error" role="alert" hidden></p>
+        <p class="error notice" id="check-error" role="alert" hidden></p>
         <p class="notice" id="check-summary" role="status" hidden></p>
-        <div class="table-wrap">
-          <table id="inventory-table">
-            <thead><tr><th scope="col">VM</th><th scope="col">SSH 주소</th><th scope="col">그룹</th><th scope="col">태그</th><th scope="col">연결 상태</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead>
-            <tbody id="vms"></tbody>
+        <div class="table-wrap vm-table-wrap">
+          <table id="inventory-table" aria-label="VM 목록" role="table">
+            <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">VM</th><th scope="col" role="columnheader">SSH 주소</th><th scope="col" role="columnheader">그룹</th><th scope="col" role="columnheader">태그</th><th scope="col" role="columnheader">연결 상태</th><th scope="col" role="columnheader"><span class="sr-only">작업</span></th></tr></thead>
+            <tbody id="vms" role="rowgroup"></tbody>
           </table>
         </div>
         <div id="empty" class="empty" hidden></div>

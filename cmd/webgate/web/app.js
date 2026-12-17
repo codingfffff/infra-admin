@@ -31,9 +31,12 @@ const search = byId('search');
 const hostsText = byId('hosts-text');
 const passwordToggleTemplate = byId('password-toggle-template');
 let checkTimer;
+let checkRequest = 0;
+let checkPending = '';
 let hostsTimer;
 let hostImportRequest;
 let importEntries = [];
+let vmMutationPending = false;
 
 for (const input of document.querySelectorAll('input[type="password"]')) {
   const row = element('div', '', 'password-input');
@@ -76,6 +79,10 @@ async function api(route, options = {}) {
 
 function showLogin(message = '') {
   clearTimeout(checkTimer);
+  checkRequest++;
+  checkPending = '';
+  state.checks = null;
+  showMessage('check-error', '');
   clearInterval(hostsTimer);
   activityEvents=[];
   byId('activity-search').value='';byId('activity-channel').value='';byId('active-only').checked=false;
@@ -129,10 +136,11 @@ async function loadWorkspace() {
   await refresh();
   showSection();
   await updateChecks();
+  if (!state.role) return;
   clearInterval(hostsTimer);
   hostsTimer = setInterval(() => {
     if (!byId('activity-page').hidden) loadActivity().catch(e=>handleError('activity-error',e));
-    if (!byId('vm-page').hidden && !state.checks?.running) updateChecks().catch(e=>handleError('page-error',e));
+    if (!byId('vm-page').hidden && !state.checks?.running) updateChecks();
     if (!byId('hosts-page').hidden && !hostsDirty()) loadHosts().catch(error => handleError('hosts-message', error));
   }, 5000);
 }
@@ -242,7 +250,6 @@ byId('logout').addEventListener('click', async () => {
     await api('logout', { method: 'POST' });
     state.group = '';
     state.document = null;
-    state.checks = null;
     search.value = '';
     tagFilter.value = '';
     showLogin();
@@ -344,7 +351,7 @@ function render() {
   byId('metric-ok').textContent=passed;
   byId('metric-fail').textContent=complete.length-passed;
   const run = state.checks?.running;
-  byId('check-vms').disabled = !state.vms.length || Boolean(run);
+  byId('check-vms').disabled = !state.vms.length || checkPending === 'POST' || Boolean(run);
   byId('check-vms').textContent = run ? '확인 중…' : '전체 연결 확인';
   showMessage('check-summary', statuses.length
     ? '확인 ' + complete.length + '/' + statuses.length + ' · 접속 가능 ' + passed + ' · 실패 ' + (complete.length - passed) : '');
@@ -352,6 +359,7 @@ function render() {
 
 function vmRow(vm) {
   const row = document.createElement('tr');
+  row.setAttribute('role', 'row');
   const address = vm.address.includes(':') ? '[' + vm.address + ']' : vm.address;
   const tagCell = document.createElement('td');
   tagCell.append(...vm.tags.map(tag => element('span', tag, 'tag')));
@@ -370,28 +378,33 @@ function vmRow(vm) {
   statusCell.append(badge);
   row.append(element('td', vm.alias), element('td', vm.username + '@' + address + ':' + vm.port, 'address'),
     element('td', vm.group), tagCell, statusCell, cell);
+  for (const column of row.cells) column.setAttribute('role', 'cell');
   return row;
 }
 
-async function updateChecks(report) {
+async function updateChecks(start = false) {
+  if (checkPending === 'POST' || (checkPending && !start)) return;
   clearTimeout(checkTimer);
-  state.checks = report || await api('vms/check');
-  render();
-  if (state.checks.running) {
-    checkTimer = setTimeout(() => updateChecks().catch(error => handleError('page-error', error)), 900);
+  const request = ++checkRequest;
+  checkPending = start ? 'POST' : 'GET';
+  if (start) byId('check-vms').disabled = true;
+  try {
+    const report = await api('vms/check', { method: checkPending });
+    if (request !== checkRequest) return;
+    state.checks = report;
+    showMessage('check-error', '');
+  } catch (error) {
+    if (request === checkRequest) handleError('check-error', error);
+  } finally {
+    if (request === checkRequest) {
+      checkPending = '';
+      render();
+      if (state.checks?.running) checkTimer = setTimeout(updateChecks, 900);
+    }
   }
 }
 
-byId('check-vms').addEventListener('click', async event => {
-  event.currentTarget.disabled = true;
-  showMessage('page-error', '');
-  try {
-    await updateChecks(await api('vms/check', { method: 'POST' }));
-  } catch (error) {
-    handleError('page-error', error);
-    render();
-  }
-});
+byId('check-vms').addEventListener('click', () => updateChecks(true));
 
 function showSection() {
   const admin = state.role === 'admin';
@@ -638,6 +651,7 @@ function resetHostImport() {
 }
 
 function openEditor(vm, host) {
+  if (vmMutationPending) return;
   state.editId = vm?.id || '';
   vmForm.reset();
   vmForm.elements.sshPassword.required = !vm;
@@ -667,43 +681,60 @@ function openEditor(vm, host) {
 }
 
 vmDialog.addEventListener('close', () => vmForm.reset());
+vmDialog.addEventListener('cancel', event => {
+  if (vmMutationPending) event.preventDefault();
+});
 
-vmForm.addEventListener('submit', async event => {
+async function mutateVM(route, options) {
+  if (vmMutationPending || !vmDialog.open) return;
+  const focused = document.activeElement;
+  const deleting = options.method === 'DELETE';
+  const button = byId(deleting ? 'delete-vm' : 'vm-save');
+  const label = button.textContent;
+  vmMutationPending = true;
+  vmForm.inert = true;
+  vmForm.setAttribute('aria-busy', 'true');
+  button.textContent = deleting ? '삭제 중…' : '저장 중…';
+  showMessage('vm-error', '');
+  try {
+    await api(route, options);
+  } catch (error) {
+    if (vmDialog.open) handleError('vm-error', error);
+    return;
+  } finally {
+    vmMutationPending = false;
+    vmForm.inert = false;
+    vmForm.removeAttribute('aria-busy');
+    button.textContent = label;
+    if (vmDialog.open && vmForm.contains(focused)) focused.focus();
+  }
+  if (!vmDialog.open) return;
+  vmForm.elements.sshPassword.value = '';
+  vmDialog.close();
+  try {
+    await refresh();
+    await updateChecks();
+  } catch (error) {
+    handleError('page-error', error);
+  }
+}
+
+vmForm.addEventListener('submit', event => {
   event.preventDefault();
+  if (vmMutationPending) return;
+  const id = state.editId;
   const body = Object.fromEntries(new FormData(vmForm));
   body.port = Number(body.port);
   body.skipHosts = vmForm.elements.skipHosts.checked;
   body.tags = body.tags.split(',').map(tag => tag.trim()).filter(Boolean);
-  const button = byId('vm-save');
-  button.disabled = true;
-  showMessage('vm-error', '');
-  try {
-    await api(state.editId ? 'vms/' + state.editId : 'vms', { method: state.editId ? 'PUT' : 'POST', body });
-    vmForm.elements.sshPassword.value = '';
-    vmDialog.close();
-    try { await refresh(); await updateChecks(); } catch (error) { handleError('page-error', error); }
-  } catch (error) {
-    handleError('vm-error', error);
-  } finally {
-    button.disabled = false;
-  }
+  return mutateVM(id ? 'vms/' + id : 'vms', { method: id ? 'PUT' : 'POST', body });
 });
 
-byId('delete-vm').addEventListener('click', async event => {
-  const button = event.currentTarget;
+byId('delete-vm').addEventListener('click', () => {
+  if (vmMutationPending) return;
   const vm = state.vms.find(item => item.id === state.editId);
   if (!vm || !window.confirm(vm.alias + ' 등록을 삭제할까요?')) return;
-  button.disabled = true;
-  showMessage('vm-error', '');
-  try {
-    await api('vms/' + vm.id, { method: 'DELETE' });
-    vmDialog.close();
-    try { await refresh(); } catch (error) { handleError('page-error', error); }
-  } catch (error) {
-    handleError('vm-error', error);
-  } finally {
-    button.disabled = false;
-  }
+  return mutateVM('vms/' + vm.id, { method: 'DELETE' });
 });
 
 function openTerminal(vm,network='') {
@@ -717,7 +748,7 @@ function openTerminal(vm,network='') {
   }
   const terminal = new window.Terminal({
     cursorBlink: true, scrollback: 4000, fontSize: 14, convertEol: false,
-    theme: { background: '#101828', foreground: '#eef4ff', cursor: '#b6c8ff' },
+    theme: { background: '#0c1526', foreground: '#eef4ff', cursor: '#b6c8ff' },
     disableStdin: true,
   });
   const fit = new window.FitAddon.FitAddon();

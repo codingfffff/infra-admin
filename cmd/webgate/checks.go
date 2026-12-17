@@ -95,8 +95,8 @@ func (a *app) checkVMs(session loginSession, vms []infra.VM) {
 					status = a.checkVM(session.ctx, vm.ID)
 				}
 				a.checks.mu.Lock()
-				if _, pending := a.checks.VMs[vm.ID]; pending {
-					if status == "" {
+				if a.checks.VMs[vm.ID].Status == "pending" {
+					if status == "" || session.ctx.Err() != nil {
 						delete(a.checks.VMs, vm.ID)
 					} else {
 						a.checks.VMs[vm.ID] = vmCheck{Status: status, CheckedAt: time.Now().UTC()}
