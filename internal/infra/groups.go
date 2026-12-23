@@ -58,6 +58,23 @@ func (s *Inventory) DeleteGroup(name string) error {
 	})
 }
 
+// MoveWorkspace puts the selected VMs into another workspace in one write.
+func (s *Inventory) MoveWorkspace(selected func(VM) bool, name string) error {
+	return s.update(func(data *InventoryData) error {
+		changed := false
+		for index := range data.VMs {
+			if selected(data.VMs[index].VM) {
+				data.VMs[index].Workspace = name
+				changed = true
+			}
+		}
+		if !changed {
+			return errUnchanged
+		}
+		return nil
+	})
+}
+
 func moveGroupVMs(vms []Record, previous, name string) {
 	for index := range vms {
 		if vms[index].Group == previous {

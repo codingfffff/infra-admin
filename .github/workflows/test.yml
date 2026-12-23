@@ -48,5 +48,7 @@ jobs:
         run: |
           curl -fsS http://127.0.0.1:8788/ | grep -q 'Infra Console'
           curl -fsS http://127.0.0.1:8788/api/setup | grep -q '"required":true'
+          curl -fsS http://127.0.0.1:8788/cli/install.sh | sh -n
+          curl -fsS http://127.0.0.1:8788/cli/infra-admin-linux-amd64 -o infra-admin && chmod +x infra-admin && ./infra-admin --version
       - if: failure()
         run: docker compose logs

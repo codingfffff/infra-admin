@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,13 +37,17 @@ const (
 )
 
 const sessionCookie = "sshm_web_session"
-const sessionDuration = 8 * time.Hour
+const (
+	sessionDuration    = 8 * time.Hour
+	cliSessionDuration = 30 * 24 * time.Hour // A device can be disconnected from the web at any time.
+)
 
 type app struct {
 	cluster         *cluster // nil when running alone on local files
 	role            string
 	activity        activityLog
 	audit           auditLog
+	projects        projectStore
 	personal        *infra.Inventory
 	personalMu      sync.Mutex
 	store           *infra.Inventory
@@ -60,6 +65,7 @@ type app struct {
 	terminals       chan struct{}
 	mu              sync.Mutex
 	sessions        map[string]loginSession
+	approvals       map[string]cliRequest // standalone only, guarded by mu
 	loginMu         sync.Mutex
 	failures        int
 	retryAfter      time.Time
@@ -72,8 +78,10 @@ type loginSession struct {
 	cancel     context.CancelFunc
 	cli        bool
 	user       string
-	epoch      int64  // cluster only
-	key        string // cluster only
+	device     string      // CLI only
+	epoch      int64       // cluster only
+	key        string      // cluster only
+	account    userProfile // filled in for each request, never stored
 }
 
 func main() {
@@ -177,6 +185,9 @@ func run() error {
 	}
 	if shared != nil && role != roleAPI {
 		go every(ctx, 2*time.Second, "세션 점검", app.sweepShells)
+	}
+	if shared == nil { // sweepShells does this in a cluster.
+		go every(ctx, 10*time.Second, "접속 권한 점검", func() error { app.closeUnavailable("", false); return nil })
 	}
 	log.Printf("Infra Console %s (수신 %s)", app.origin, address)
 	server := &http.Server{Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
@@ -289,13 +300,35 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/account/password", a.requireUser(a.changePassword))
 	mux.HandleFunc("GET /api/admin/users", a.requireWebAdmin(a.listUsers))
 	mux.HandleFunc("PUT /api/admin/users/{username}/vms", a.requireWebAdmin(a.updateUserGrants))
+	mux.HandleFunc("PUT /api/admin/users/{username}/account", a.requireWebAdmin(a.updateAccount))
+	mux.HandleFunc("POST /api/admin/users/{username}/password", a.requireWebAdmin(a.resetPassword))
+	mux.HandleFunc("GET /api/projects", a.requireBrowser(a.listProjects))
+	mux.HandleFunc("POST /api/projects", a.requireWebAdmin(a.createProject))
+	mux.HandleFunc("PUT /api/projects/{name}", a.requireBrowser(a.updateProject))
+	mux.HandleFunc("DELETE /api/projects/{name}", a.requireWebAdmin(a.deleteProject))
+	mux.HandleFunc("GET /api/projects/{name}/members", a.requireBrowser(a.listMembers))
+	mux.HandleFunc("PUT /api/projects/{name}/members/{username}", a.requireBrowser(a.saveMember))
+	mux.HandleFunc("DELETE /api/projects/{name}/members/{username}", a.requireBrowser(a.removeMember))
+	mux.HandleFunc("GET /api/requests", a.requireBrowser(a.listRequests))
+	mux.HandleFunc("POST /api/requests", a.requireBrowser(a.createRequest))
+	mux.HandleFunc("POST /api/requests/{id}", a.requireBrowser(a.answerRequest))
+	mux.HandleFunc("DELETE /api/requests/{id}", a.requireBrowser(a.cancelRequest))
 	mux.HandleFunc("POST /api/cli/login", a.cliLogin)
+	mux.HandleFunc("POST /api/cli/authorize", a.requestCLIApproval)
+	mux.HandleFunc("POST /api/cli/token", a.finishCLIApproval)
+	mux.HandleFunc("POST /api/cli/logout", a.cliLogout)
+	mux.HandleFunc("GET /api/account/cli-requests/{code}", a.requireBrowser(a.showCLIApproval))
+	mux.HandleFunc("POST /api/account/cli-requests/{code}", a.requireBrowser(a.answerCLIApproval))
+	mux.HandleFunc("GET /api/account/devices", a.requireBrowser(a.listCLIDevices))
+	mux.HandleFunc("DELETE /api/account/devices/{id}", a.requireBrowser(a.removeCLIDevice))
 	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/session", a.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, struct {
 			Authenticated bool   `json:"authenticated"`
 			Role          string `json:"role"`
-		}{true, sessionRole(requestPrincipal(r).user)})
+			User          string `json:"user"`
+			MustChange    bool   `json:"mustChange"`
+		}{true, sessionRole(requestPrincipal(r).account), requestPrincipal(r).user, requestPrincipal(r).account.MustChange})
 	}))
 	mux.HandleFunc("GET /api/vms", a.requireUser(func(w http.ResponseWriter, r *http.Request) {
 		vms, err := a.visibleVMs(requestPrincipal(r))
@@ -305,7 +338,7 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, vms)
 	}))
-	mux.HandleFunc("POST /api/vms", a.requireAdmin(a.saveVM))
+	mux.HandleFunc("POST /api/vms", a.requireBrowser(a.saveVM))
 	mux.HandleFunc("GET /api/groups", a.requireWebAdmin(func(w http.ResponseWriter, r *http.Request) {
 		groups, err := a.store.Groups()
 		if err != nil {
@@ -317,9 +350,12 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/groups", a.requireWebAdmin(a.saveGroup))
 	mux.HandleFunc("PUT /api/groups", a.requireWebAdmin(a.saveGroup))
 	mux.HandleFunc("DELETE /api/groups", a.requireWebAdmin(a.deleteGroup))
-	mux.HandleFunc("PUT /api/vms/{id}", a.requireAdmin(a.saveVM))
-	mux.HandleFunc("DELETE /api/vms/{id}", a.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/vms/{id}", a.requireBrowser(a.saveVM))
+	mux.HandleFunc("DELETE /api/vms/{id}", a.requireBrowser(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
+		if !a.managesVM(w, r, id) {
+			return
+		}
 		alias := a.vmAlias(id)
 		if err := a.store.Delete(id); err != nil {
 			writeStoreError(w, err)
@@ -339,7 +375,7 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/hosts/import", a.requireWebAdmin(a.hostCandidates))
 	mux.HandleFunc("GET /api/hosts/document", a.hostsDocument)
 	mux.HandleFunc("PUT /api/hosts/document", a.updateHostsDocument)
-	mux.HandleFunc("DELETE /api/vms/{id}/host-key", a.requireWebAdmin(a.resetHostKey))
+	mux.HandleFunc("DELETE /api/vms/{id}/host-key", a.requireBrowser(a.resetHostKey))
 	mux.HandleFunc("DELETE /api/admin/users/{username}", a.requireWebAdmin(a.deleteUser))
 }
 
@@ -441,10 +477,6 @@ func (s loginSession) valid() bool {
 	return s.ctx.Err() == nil && (s.expires.IsZero() || time.Now().Before(s.expires))
 }
 
-func (a *app) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
-	return a.access(next, true, false)
-}
-
 func (a *app) cookie(r *http.Request, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{Name: sessionCookie, Value: value, Path: "/", HttpOnly: true,
 		Secure: strings.HasPrefix(a.requestOrigin(r), "https://"), SameSite: http.SameSiteStrictMode, MaxAge: maxAge}
@@ -455,7 +487,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "등록된 웹 주소로 접속하세요")
 		return
 	}
-	a.authenticate(w, r, func(user string, epoch int64) {
+	a.authenticate(w, r, false, func(user string, epoch int64) {
 		if old, _, ok := a.session(r); ok {
 			if err := a.revoke(old); err != nil {
 				writeStoreError(w, err)
@@ -475,26 +507,31 @@ func (a *app) startWebSession(w http.ResponseWriter, r *http.Request, user strin
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// cliLogin signs in with a password, for a CLI on a machine without a browser.
 func (a *app) cliLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+	if fromBrowser(r) {
 		writeError(w, http.StatusForbidden, "CLI에서 로그인하세요")
 		return
 	}
-	a.authenticate(w, r, func(user string, epoch int64) {
-		if token, ok := a.issueSession(w, true, user, bearer(r), epoch); ok {
-			writeJSON(w, http.StatusOK, map[string]string{"token": token, "role": sessionRole(user)})
+	a.authenticate(w, r, true, func(user string, epoch int64) {
+		if token, ok := a.newSession(w, true, user, bearer(r), epoch, "비밀번호로 로그인한 CLI"); ok {
+			writeJSON(w, http.StatusOK, map[string]string{"token": token, "role": a.cliRole(user)})
 		}
 	})
 }
 
 func (a *app) issueSession(w http.ResponseWriter, cli bool, user, previous string, epoch int64) (string, bool) {
+	return a.newSession(w, cli, user, previous, epoch, "")
+}
+
+func (a *app) newSession(w http.ResponseWriter, cli bool, user, previous string, epoch int64, device string) (string, bool) {
 	token, err := infra.RandomToken(32)
 	if err != nil {
 		writeStoreError(w, err)
 		return "", false
 	}
 	if a.cluster != nil {
-		return token, a.cluster.saveSession(w, token, cli, user, previous, epoch)
+		return token, a.cluster.saveSession(w, token, cli, user, previous, epoch, device)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -524,9 +561,9 @@ func (a *app) issueSession(w http.ResponseWriter, cli bool, user, previous strin
 			delete(a.sessions, previous)
 		}
 	}
-	session := loginSession{cli: cli, user: user}
+	session := loginSession{cli: cli, user: user, device: device}
 	if cli {
-		session.expires = time.Now().Add(sessionDuration)
+		session.expires = time.Now().Add(cliSessionDuration)
 		session.ctx, session.cancel = context.WithCancel(context.Background())
 	} else {
 		session.ctx, session.cancel = context.WithTimeout(context.Background(), sessionDuration)
@@ -574,6 +611,26 @@ func (a *app) hosts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// managesVM requires a role over the VM's current project.
+func (a *app) managesVM(w http.ResponseWriter, r *http.Request, id string) bool {
+	vms, err := a.store.List()
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	account := requestPrincipal(r).account
+	index := slices.IndexFunc(vms, hasID(id))
+	if index < 0 && account.Admin {
+		writeStoreError(w, infra.ErrNotFound)
+		return false
+	}
+	if index < 0 || !account.manages(workspaceName(vms[index])) {
+		writeError(w, http.StatusForbidden, "이 작업을 수행할 권한이 없습니다")
+		return false
+	}
+	return true
+}
+
 func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		infra.VM
@@ -583,6 +640,17 @@ func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(w, r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	input.Workspace = strings.TrimSpace(input.Workspace)
+	if input.Workspace == defaultProject {
+		input.Workspace = ""
+	}
+	if !requestPrincipal(r).account.manages(workspaceName(input.VM)) {
+		writeError(w, http.StatusForbidden, "관리하는 프로젝트에만 서버를 등록할 수 있습니다")
+		return
+	}
+	if r.Method == http.MethodPut && !a.managesVM(w, r, r.PathValue("id")) {
 		return
 	}
 	password, err := sshSecret(input.Auth, input.SSHPassword, input.SSHKey, input.SSHPassphrase)
@@ -620,6 +688,9 @@ func sshSecret(auth, password, key, passphrase string) ([]byte, error) {
 // resetHostKey accepts a reinstalled VM's new SSH server key on its next connection.
 func (a *app) resetHostKey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !a.managesVM(w, r, id) {
+		return
+	}
 	if err := a.store.ResetHostKey(id); err != nil {
 		writeStoreError(w, err)
 		return
@@ -687,9 +758,11 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &validation):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, infra.ErrNotFound), errors.Is(err, infra.ErrGroupNotFound):
+	case errors.Is(err, infra.ErrNotFound), errors.Is(err, infra.ErrGroupNotFound), errors.Is(err, errUserNotFound),
+		errors.Is(err, errProjectNotFound), errors.Is(err, errRequestNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, infra.ErrConflict), errors.Is(err, infra.ErrGroupConflict):
+	case errors.Is(err, infra.ErrConflict), errors.Is(err, infra.ErrGroupConflict), errors.Is(err, errProjectConflict),
+		errors.Is(err, errRequestConflict):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		log.Print(err)

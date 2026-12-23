@@ -149,10 +149,12 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	call("GET", "/api/vms", "", nil, profile.Token, 401)
 	member = call("POST", "/api/login", memberLogin, nil, "", 204).Result().Cookies()[0]
 	call("GET", "/api/vms/"+first.ID+"/terminal", "", member, "", 403)
-	call("PUT", grants, `{"vmIds":[],"workspaces":["기본"]}`, operator, "", 204)
+	call("PUT", "/api/projects/기본/members/tester", `{"role":"member","days":0}`, operator, "", 204)
 	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); !strings.Contains(result, first.ID) || !strings.Contains(result, other.ID) {
-		t.Fatal("missing workspace grants")
+		t.Fatal("missing project membership")
 	}
-	call("PUT", grants, `{"vmIds":[],"workspaces":[]}`, operator, "", 204)
-	call("GET", "/api/vms", "", member, "", 401)
+	call("DELETE", "/api/projects/기본/members/tester", "", operator, "", 204)
+	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); strings.TrimSpace(result) != "[]" {
+		t.Fatalf("VMs left after leaving the project: %s", result)
+	}
 }

@@ -14,6 +14,36 @@ CREATE TABLE IF NOT EXISTS users (
   workspaces    text[] NOT NULL DEFAULT '{}'
 );
 
+ALTER TABLE users ADD COLUMN IF NOT EXISTS memberships jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login timestamptz;
+
+-- Workspace grants became project memberships.
+UPDATE users SET workspaces = '{}', memberships = memberships ||
+  (SELECT jsonb_agg(jsonb_build_object('project', name, 'role', 'member')) FROM unnest(workspaces) AS name)
+WHERE workspaces <> '{}';
+
+-- A project also exists without a row here when a VM names it.
+CREATE TABLE IF NOT EXISTS projects (
+  name        text PRIMARY KEY,
+  description text NOT NULL,
+  accepting   boolean NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS join_requests (
+  id         text PRIMARY KEY,
+  username   text NOT NULL,
+  project    text NOT NULL,
+  reason     text NOT NULL,
+  days       integer NOT NULL,
+  status     text NOT NULL,
+  created    timestamptz NOT NULL,
+  decided_by text NOT NULL,
+  decided_at timestamptz
+);
+
 -- scope is 'shared' for the VM list and 'personal' for per-user SSH credentials.
 CREATE TABLE IF NOT EXISTS vms (
   id                 text PRIMARY KEY,

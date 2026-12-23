@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,25 @@ func isLocalProfileURL(address string) bool {
 }
 
 // LoadLocalCLI uses a credential provisioned for the local OS user, or an explicit CLI profile.
-func LoadLocalCLI() (Client, error) {
+//
+// Both can exist for the same address after the server there is replaced, and only one of them still works.
+// The server is asked which, so an old file never hides a valid login.
+func LoadLocalCLI(ctx context.Context) (Client, error) {
+	preferred, err := preferredProfile()
+	if err != nil {
+		return preferred, err
+	}
+	if err = preferred.Verify(ctx); !errors.Is(err, ErrLoginRequired) {
+		return preferred, err
+	}
+	explicit, loadErr := Load()
+	if loadErr != nil || explicit == preferred || explicit.URL != preferred.URL {
+		return preferred, err
+	}
+	return explicit, explicit.Verify(ctx)
+}
+
+func preferredProfile() (Client, error) {
 	profile, err := Load()
 	if err != nil && !errors.Is(err, ErrLoginRequired) {
 		return Client{}, err

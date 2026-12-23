@@ -13,189 +13,337 @@
 </head>
 <body>
   <main id="login" class="login" hidden>
-    <div class="login-visual">
-      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
-      <div class="login-intro">
-        <p class="login-headline">인프라를<br>한곳에서 관리하세요.</p>
-        <p>가상 머신, SSH 접속, 사용자 권한을 관리합니다.</p>
+    <section class="login-intro">
+      <p class="brand">Infra Console</p>
+      <p class="login-headline">서버 주소는<br>잊어도 됩니다.</p>
+      <p class="login-lead">서버 이름을 찾아 브라우저나 터미널에서 바로 접속하세요.</p>
+      <div class="screen" role="img" aria-label="infra-admin 명령으로 로그인하고 dev-api-01에 접속하는 예시">
+        <p><b>$</b> infra-admin login</p>
+        <p class="dim">확인 코드  K7QM-2XPD</p>
+        <p class="dim">로그인했습니다.</p>
+        <p><b>$</b> infra-admin dev-api-01</p>
+        <p>ubuntu@dev-api-01:~$ <i></i></p>
       </div>
-      <div class="login-rack" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </section>
+    <div class="login-side">
+      <form id="login-form" class="login-card" hidden>
+        <h1>로그인</h1>
+        <p id="login-reason" class="hint" hidden></p>
+        <label for="username">아이디</label>
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" maxlength="64" required>
+        <label for="password">비밀번호</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <p class="error" id="login-error" role="alert" hidden></p>
+        <p id="login-message" role="status" hidden></p>
+        <button class="primary" type="submit">로그인</button>
+        <button type="button" class="quiet" id="open-signup">사용자 회원가입</button>
+      </form>
+      <form id="signup-form" class="login-card" hidden>
+        <h1>사용자 회원가입</h1>
+        <label>이름<input name="name" autocomplete="name" maxlength="100" required></label>
+        <label>전화번호<input name="phone" type="tel" autocomplete="tel" maxlength="25" required></label>
+        <label>소속<input name="organization" autocomplete="organization" maxlength="100" required></label>
+        <label>아이디<input name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="64" required></label>
+        <label for="signup-password">비밀번호</label>
+        <input id="signup-password" name="password" type="password" autocomplete="new-password" required>
+        <label for="signup-confirm">비밀번호 확인</label>
+        <input id="signup-confirm" name="confirm" type="password" autocomplete="new-password" required>
+        <p class="error" id="signup-error" role="alert" hidden></p>
+        <button class="primary" type="submit">가입하기</button>
+        <button type="button" class="quiet" id="back-to-login">로그인으로 돌아가기</button>
+      </form>
+      <form id="setup-form" class="login-card" hidden>
+        <h1>관리자 계정 등록</h1>
+        <label for="setup-username">관리자 아이디</label>
+        <input id="setup-username" name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="64" required>
+        <label for="setup-password">관리자 비밀번호</label>
+        <input id="setup-password" name="password" type="password" autocomplete="new-password" required>
+        <label for="setup-confirm">비밀번호 확인</label>
+        <input id="setup-confirm" name="confirm" type="password" autocomplete="new-password" required>
+        <p class="error" id="setup-error" role="alert" hidden></p>
+        <button class="primary" type="submit">관리자 등록</button>
+      </form>
     </div>
-    <form id="login-form" class="login-card" hidden>
-      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
-      <h1>로그인</h1>
-      <label for="username">아이디</label>
-      <input id="username" name="username" autocomplete="username" autocapitalize="none" maxlength="64" required>
-      <label for="password">비밀번호</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <p class="error" id="login-error" role="alert" hidden></p>
-      <p id="login-message" role="status" hidden></p>
-      <button class="primary" type="submit">로그인</button>
-      <button type="button" id="open-signup">사용자 회원가입</button>
-    </form>
-    <form id="signup-form" class="login-card" hidden>
-      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
-      <h1>사용자 회원가입</h1>
-      <label>이름<input name="name" autocomplete="name" maxlength="100" required></label>
-      <label>전화번호<input name="phone" type="tel" autocomplete="tel" maxlength="25" required></label>
-      <label>소속<input name="organization" autocomplete="organization" maxlength="100" required></label>
-      <label>아이디<input name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="64" required></label>
-      <label for="signup-password">비밀번호</label>
-      <input id="signup-password" name="password" type="password" autocomplete="new-password" required>
-      <label for="signup-confirm">비밀번호 확인</label>
-      <input id="signup-confirm" name="confirm" type="password" autocomplete="new-password" required>
-      <p class="error" id="signup-error" role="alert" hidden></p>
-      <button class="primary" type="submit">가입하기</button>
-      <button type="button" id="back-to-login">로그인으로 돌아가기</button>
-    </form>
-    <form id="setup-form" class="login-card" hidden>
-      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
-      <h1>관리자 계정 등록</h1>
-      <label for="setup-username">관리자 아이디</label>
-      <input id="setup-username" name="username" autocomplete="username" autocapitalize="none" minlength="3" maxlength="64" required>
-      <label for="setup-password">관리자 비밀번호</label>
-      <input id="setup-password" name="password" type="password" autocomplete="new-password" required>
-      <label for="setup-confirm">비밀번호 확인</label>
-      <input id="setup-confirm" name="confirm" type="password" autocomplete="new-password" required>
-      <p class="error" id="setup-error" role="alert" hidden></p>
-      <button class="primary" type="submit">관리자 등록</button>
-    </form>
   </main>
 
   <div id="workspace" class="workspace" hidden>
-    <aside class="sidebar">
-      <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span>Infra Console</div>
-      <nav class="section-nav" aria-label="관리 화면">
-        <a href="#vms" id="vm-nav"><span aria-hidden="true">▤</span>가상 머신</a>
-        <a href="#activity" id="activity-nav"><span aria-hidden="true">◷</span>접속 이력</a>
-        <a href="#audit" id="audit-nav"><span aria-hidden="true">✎</span>작업 기록</a>
-        <a href="#hosts" id="hosts-nav"><span aria-hidden="true">≡</span>hosts 파일</a>
+    <header class="topbar">
+      <a class="brand" href="#home">Infra Console</a>
+      <nav id="main-nav" aria-label="주 메뉴">
+        <a href="#home" data-page="home">홈</a>
+        <a href="#projects" data-page="projects">프로젝트</a>
+        <a href="#vms" data-page="vms">서버</a>
+        <a href="#access" data-page="access">접근 권한<span id="access-count" class="badge" hidden></span></a>
+        <a href="#users" data-page="users" data-admin>사용자</a>
+        <a href="#activity" data-page="activity" data-admin>기록</a>
+        <a href="#hosts" data-page="hosts" data-admin>hosts</a>
+        <a href="#cli" data-page="cli">CLI</a>
       </nav>
-      <nav id="group-nav" aria-label="VM 그룹">
-        <h2>VM 그룹</h2>
-        <div id="groups" class="groups"></div>
-      </nav>
-      <div class="account-actions">
-        <button id="theme" type="button"><span aria-hidden="true">◐</span><span id="theme-label"></span></button>
-        <a href="#settings" id="settings-nav"><span aria-hidden="true">⚙</span><span>설정</span></a>
-        <button id="logout" type="button"><span aria-hidden="true">↪</span><span>로그아웃</span></button>
+      <div class="account">
+        <button id="theme" type="button" class="quiet"></button>
+        <a href="#settings" data-page="settings" id="account-name">내 계정</a>
+        <button id="logout" type="button" class="quiet">로그아웃</button>
       </div>
-    </aside>
+    </header>
+
+    <main id="home-page" class="content narrow" hidden>
+      <header class="page-header"><h1>홈</h1></header>
+      <p class="error" id="home-error" role="alert" hidden></p>
+      <form id="home-search" class="home-search" role="search">
+        <label class="grow"><span class="sr-only">서버 찾기</span><input name="query" type="search" placeholder="서버 이름, 주소, 태그로 찾기" autocomplete="off"></label>
+        <button class="primary">서버 찾기</button>
+      </form>
+      <section id="home-pending" class="panel section" hidden><h2>처리할 일</h2><ul id="home-pending-list" class="devices"></ul></section>
+      <section class="panel section"><h2>내 프로젝트</h2><ul id="home-projects" class="devices"></ul>
+        <p id="home-projects-empty" class="hint">참가한 프로젝트가 없습니다. <a href="#projects">프로젝트</a>에서 참가를 신청하세요.</p></section>
+    </main>
+
     <main id="vm-page" class="content">
       <header class="page-header">
-        <div><h1>가상 머신</h1><p id="summary"></p></div>
+        <div><h1 id="summary">서버</h1><p id="check-time"></p></div>
         <div class="page-actions">
           <button id="manage-groups" type="button" aria-controls="group-management" aria-expanded="false" hidden>그룹 관리</button>
-          <button id="check-vms" type="button">전체 연결 확인</button>
           <button id="open-host-import" type="button" hidden>hosts에서 가져오기</button>
-          <button class="primary" id="new-vm" type="button">+ VM 등록</button>
+          <button id="check-vms" type="button">전체 연결 확인</button>
+          <button class="primary" id="new-vm" type="button">서버 등록</button>
         </div>
       </header>
-      <section class="fleet" id="fleet" aria-label="VM 상태 현황판">
-        <div id="fleet-racks" class="fleet-racks"></div>
-        <div class="fleet-counts">
-          <div><span>전체</span><strong id="metric-total">0</strong></div>
-          <div><span>접속 가능</span><strong id="metric-ok">0</strong></div>
-          <button type="button" id="filter-failed" aria-pressed="false"><span>확인 필요</span><strong id="metric-fail">0</strong></button>
-        </div>
-      </section>
-      <section id="group-management" class="group-management" aria-labelledby="group-management-title" hidden>
+      <section id="group-management" class="panel group-management" aria-labelledby="group-management-title" hidden>
         <header class="panel-header">
           <h2 id="group-management-title">그룹 관리</h2>
-          <button id="new-group" type="button" class="primary">+ 그룹 생성</button>
+          <button id="new-group" type="button">그룹 생성</button>
         </header>
-        <div class="inventory">
-          <div class="table-wrap" id="groups-table" hidden>
-            <table>
-              <thead><tr><th scope="col">그룹 이름</th><th scope="col">VM 수</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead>
-              <tbody id="group-rows"></tbody>
-            </table>
-          </div>
-          <p id="groups-empty" class="empty" hidden>생성한 그룹이 없습니다.</p>
-        </div>
-        <p class="error" id="groups-error" role="alert" hidden></p>
-      </section>
-      <div class="inventory">
-        <div class="filters">
-          <label class="search">VM 검색<input id="search" type="search" placeholder="이름, 주소, 담당자, 태그"></label>
-          <label>작업 공간<select id="space-filter"></select></label>
-          <label class="tag-filter">태그<select id="tag-filter"><option value="">모든 태그</option></select></label>
-          <label>정렬<select id="vm-sort"><option value="group">그룹순</option><option value="alias">이름순</option><option value="failure">연결 실패 우선</option></select></label>
-          <button id="reset-filters" type="button" hidden>필터 초기화</button>
-        </div>
-        <p class="error notice" id="page-error" role="alert" hidden></p>
-        <p class="error notice" id="check-error" role="alert" hidden></p>
-        <p class="notice" id="check-summary" role="status" hidden></p>
-        <div class="table-wrap vm-table-wrap">
-          <table id="inventory-table" aria-label="VM 목록" role="table">
-            <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">VM</th><th scope="col" role="columnheader">SSH 주소</th><th scope="col" role="columnheader">그룹</th><th scope="col" role="columnheader">태그</th><th scope="col" role="columnheader">연결 상태</th><th scope="col" role="columnheader"><span class="sr-only">작업</span></th></tr></thead>
-            <tbody id="vms" role="rowgroup"></tbody>
+        <div class="table-wrap" id="groups-table" hidden>
+          <table>
+            <thead><tr><th scope="col">그룹 이름</th><th scope="col">서버 수</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead>
+            <tbody id="group-rows"></tbody>
           </table>
         </div>
-        <div id="empty" class="empty" hidden></div>
+        <p id="groups-empty" class="empty" hidden>생성한 그룹이 없습니다.</p>
+        <p class="error" id="groups-error" role="alert" hidden></p>
+      </section>
+
+      <div class="finder">
+        <label class="finder-search"><span class="sr-only">서버 검색</span><input id="search" type="search" placeholder="이름, 주소, 담당자, 태그로 찾기" aria-describedby="finder-keys" autocomplete="off"></label>
+        <p id="finder-keys" class="finder-keys"><kbd>/</kbd> 검색 <kbd>↑</kbd><kbd>↓</kbd> 이동 <kbd>Enter</kbd> 접속</p>
+        <div id="groups" class="chips" role="group" aria-label="서버 그룹"></div>
+        <div class="finder-options">
+          <button type="button" id="filter-failed" class="warn" aria-pressed="false" hidden></button>
+          <label><span class="sr-only">프로젝트</span><select id="space-filter"></select></label>
+          <label><span class="sr-only">태그</span><select id="tag-filter"><option value="">모든 태그</option></select></label>
+          <label><span class="sr-only">정렬</span><select id="vm-sort"><option value="group">그룹순</option><option value="alias">이름순</option><option value="failure">연결 실패 우선</option></select></label>
+          <button id="reset-filters" type="button" class="quiet" hidden>필터 초기화</button>
+        </div>
+      </div>
+      <p class="error" id="page-error" role="alert" hidden></p>
+      <p class="error" id="check-error" role="alert" hidden></p>
+
+      <div class="split">
+        <div class="panel">
+          <div id="vms" class="vm-list"></div>
+          <div id="empty" class="empty" hidden></div>
+        </div>
+        <aside id="detail" class="panel detail" aria-labelledby="detail-title" tabindex="-1" hidden>
+          <header class="detail-header">
+            <div><h2 id="detail-title"></h2><p id="detail-status"></p></div>
+            <button type="button" id="detail-close" class="icon-btn" aria-label="상세 닫기">×</button>
+          </header>
+          <p id="detail-advice" class="advice" hidden></p>
+          <div class="connect">
+            <label id="network-field" hidden>접속 네트워크<select id="detail-network"><option value="">기본 네트워크</option><option value="vpn">VPN</option></select></label>
+            <button type="button" class="primary" id="detail-connect">터미널 열기</button>
+            <button type="button" id="detail-edit" hidden>편집</button>
+          </div>
+          <div class="copy"><code id="detail-command"></code><button type="button" class="quiet" data-copy="detail-command">복사</button></div>
+          <dl id="detail-values"></dl>
+          <details id="private-section">
+            <summary>내 SSH 계정으로 접속</summary>
+            <form id="private-form">
+              <p class="hint">저장하면 이 서버에는 기본 계정 대신 내 계정으로 접속합니다. 나에게만 적용됩니다.</p>
+              <label>SSH 사용자<input name="username" autocomplete="off" required></label>
+              <label>SSH 인증 방식<select name="auth"><option value="">비밀번호</option><option value="key">SSH 키</option></select></label>
+              <div class="field" data-auth=""><label for="private-password">SSH 비밀번호</label><input id="private-password" name="password" type="password" autocomplete="new-password"></div>
+              <div class="field" data-auth="key"><label for="private-key">SSH 개인 키</label><textarea id="private-key" class="key-input" name="sshKey" spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea><input type="file" class="key-file" aria-label="개인 키 파일 선택"></div>
+              <div class="field" data-auth="key"><label for="private-passphrase">키 암호 (걸려 있는 경우)</label><input id="private-passphrase" name="sshPassphrase" type="password" autocomplete="off"></div>
+              <div class="page-actions"><button>내 계정 저장</button><button type="button" class="quiet" id="private-remove">기본 계정 사용</button></div>
+            </form>
+          </details>
+          <details id="host-key-section" hidden>
+            <summary>SSH 서버 키</summary>
+            <p class="hint">서버를 재설치해 키가 바뀐 것을 확인했다면 초기화하세요. 다음 연결에서 새 키를 기억합니다.</p>
+            <button type="button" class="danger" id="reset-host-key">서버 키 초기화</button>
+          </details>
+          <p id="private-message" role="status"></p>
+        </aside>
       </div>
     </main>
+
+    <main id="activity-page" class="content" hidden>
+      <header class="page-header"><div><h1>접속 기록</h1><p>최근 1,000건입니다. 진행 중인 접속은 여기에서 종료할 수 있습니다.</p></div>
+        <nav class="segments" aria-label="기록 종류"><a href="#activity" aria-current="page">접속</a><a href="#audit">관리 작업</a></nav></header>
+      <div class="tools"><label>검색<input id="activity-search" type="search" placeholder="서버, 사용자, 상태"></label><label>접속 경로<select id="activity-channel"><option value="">모든 경로</option><option>웹</option><option>CLI</option><option>CLI 포워딩</option></select></label><label class="check-field"><input id="active-only" type="checkbox">진행 중만</label></div>
+      <p id="activity-error" class="error" role="alert"></p>
+      <div class="panel table-wrap"><table><thead><tr><th scope="col">서버</th><th scope="col">사용자</th><th scope="col">경로</th><th scope="col">시작</th><th scope="col">종료</th><th scope="col">상태</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead><tbody id="activity-rows"></tbody></table><p id="activity-empty" class="empty">접속 기록이 없습니다.</p></div>
+    </main>
+
+    <main id="audit-page" class="content" hidden>
+      <header class="page-header"><div><h1>관리 작업 기록</h1><p>서버, 권한, 계정을 바꾼 기록입니다. 최근 1,000건을 표시합니다.</p></div>
+        <nav class="segments" aria-label="기록 종류"><a href="#activity">접속</a><a href="#audit" aria-current="page">관리 작업</a></nav></header>
+      <div class="tools"><label>검색<input id="audit-search" type="search" placeholder="작업, 대상, 작업자"></label></div>
+      <p id="audit-error" class="error" role="alert"></p>
+      <div class="panel table-wrap"><table><thead><tr><th scope="col">작업</th><th scope="col">대상</th><th scope="col">작업자</th><th scope="col">시각</th></tr></thead><tbody id="audit-rows"></tbody></table><p id="audit-empty" class="empty">작업 기록이 없습니다.</p></div>
+    </main>
+
+    <main id="projects-page" class="content" hidden>
+      <header class="page-header"><div><h1>프로젝트</h1><p>참가한 프로젝트의 서버에 접속할 수 있습니다.</p></div>
+        <div class="page-actions"><button type="button" class="primary" id="new-project" hidden>프로젝트 생성</button></div></header>
+      <p class="error" id="project-error" role="alert" hidden></p>
+      <p id="project-message" role="status" hidden></p>
+      <p id="projects-empty" class="panel empty" hidden></p>
+      <div id="projects-split" class="split users-split" hidden>
+        <div id="project-list" class="panel user-list"></div>
+        <section id="project-detail" class="panel grants" aria-labelledby="project-name">
+          <header><h2 id="project-name"></h2><p id="project-description" class="muted"></p><p id="project-role"></p></header>
+          <div class="page-actions">
+            <button type="button" id="project-vms">서버 보기</button>
+            <button type="button" id="project-edit">설정</button>
+            <button type="button" id="project-leave" class="danger">프로젝트 나가기</button>
+            <button type="button" id="project-delete" class="danger">프로젝트 삭제</button>
+          </div>
+          <div id="project-pending" class="row"><p>승인을 기다리고 있습니다.</p><button type="button" id="project-cancel">신청 취소</button></div>
+          <form id="join-form" class="inline-form">
+            <h3 id="join-title">참가 신청</h3>
+            <label class="grow">신청 사유<input name="reason" maxlength="300" required placeholder="배포 확인"></label>
+            <label>기간<select name="days"><option value="0">기한 없음</option><option value="7">7일</option><option value="30" selected>30일</option><option value="90">90일</option></select></label>
+            <button class="primary">신청</button>
+          </form>
+          <section id="project-members">
+            <h3>멤버</h3>
+            <div class="table-wrap"><table><thead><tr><th scope="col">이름</th><th scope="col">역할</th><th scope="col">기간</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead><tbody id="member-rows"></tbody></table></div>
+            <p id="members-empty" class="hint">아직 멤버가 없습니다.</p>
+            <form id="member-form" class="inline-form">
+              <label class="grow">아이디<input name="username" list="known-users" autocomplete="off" autocapitalize="none" required></label>
+              <datalist id="known-users"></datalist>
+              <label>역할<select name="role"><option value="member">멤버</option><option value="manager">프로젝트 관리자</option></select></label>
+              <label>기간<select name="days"><option value="0">기한 없음</option><option value="7">7일</option><option value="30">30일</option><option value="90">90일</option></select></label>
+              <button>멤버 추가</button>
+            </form>
+          </section>
+        </section>
+      </div>
+    </main>
+
+    <main id="access-page" class="content narrow" hidden>
+      <header class="page-header"><div><h1>접근 권한</h1><p>프로젝트 참가 신청을 처리하고 내 신청 상태를 확인합니다.</p></div></header>
+      <p class="error" id="access-error" role="alert" hidden></p>
+      <p id="access-message" role="status" hidden></p>
+      <section id="pending-section" class="panel section"><h2>승인 대기</h2><ul id="pending-list" class="devices"></ul><p id="pending-empty" class="hint">처리할 신청이 없습니다.</p></section>
+      <section class="panel section"><h2>내 신청</h2><ul id="my-requests" class="devices"></ul><p id="my-requests-empty" class="hint">신청한 내역이 없습니다. <a href="#projects">프로젝트</a>에서 참가를 신청하세요.</p></section>
+      <section id="decided-section" class="panel section"><h2>최근 처리</h2><ul id="decided-list" class="devices"></ul><p id="decided-empty" class="hint">처리한 신청이 없습니다.</p></section>
+    </main>
+
+    <main id="users-page" class="content" hidden>
+      <header class="page-header"><div><h1>사용자</h1><p>계정 상태와 시스템 역할을 관리합니다. 처음 등록한 관리자 계정은 목록에 나오지 않습니다.</p></div></header>
+      <p class="error" id="users-error" role="alert" hidden></p>
+      <p id="users-message" role="status" hidden></p>
+      <p id="users-empty" class="panel empty" hidden>가입한 사용자가 없습니다. 로그인 화면의 사용자 회원가입에서 가입하면 여기에 표시됩니다.</p>
+      <div id="users-split" class="split users-split" hidden>
+        <div id="user-list" class="panel user-list" role="group" aria-label="사용자"></div>
+        <div class="panel grants">
+          <header><h2 id="user-name"></h2><p id="user-details" class="muted"></p><p id="user-status"></p></header>
+          <div class="page-actions">
+            <button type="button" id="user-admin"></button>
+            <button type="button" id="user-password">임시 비밀번호 발급</button>
+            <button type="button" id="user-disabled"></button>
+            <button type="button" class="danger" id="delete-user">계정 삭제</button>
+          </div>
+          <div id="temporary" hidden><p class="hint">지금만 볼 수 있습니다. 사용자에게 전달하면 첫 로그인 때 새 비밀번호를 정합니다.</p>
+            <div class="copy"><code id="temporary-password"></code><button type="button" class="quiet" data-copy="temporary-password">복사</button></div></div>
+          <section><h3>참가한 프로젝트</h3><ul id="user-projects" class="devices"></ul><p id="user-projects-empty" class="hint">참가한 프로젝트가 없습니다. 프로젝트 메뉴에서 멤버로 추가할 수 있습니다.</p></section>
+          <form id="grants-form">
+            <h3>개별 서버 권한</h3>
+            <p class="hint">프로젝트에 참가하지 않아도 접속할 서버만 고르세요.</p>
+            <label>서버 찾기<input id="grant-search" type="search" placeholder="이름, 그룹"></label>
+            <fieldset><legend class="sr-only">접속 가능한 서버</legend><div id="vm-grants"></div></fieldset>
+            <button type="submit" class="primary">개별 권한 저장</button>
+          </form>
+        </div>
+      </div>
+    </main>
+
     <main id="hosts-page" class="content" hidden>
-      <header class="page-header"><div><h1>hosts 파일</h1><p>동기화 중인 PC의 INFRA ADMIN 관리 블록에 적용됩니다.</p></div></header>
-      <form id="hosts-form" class="host-editor">
-        <label for="hosts-text">관리 블록 미리보기 및 편집</label>
-        <textarea id="hosts-text" spellcheck="false" placeholder="ex. 10.10.0.12 dev-api-01"></textarea>
+      <header class="page-header"><div><h1>hosts</h1><p>infra-admin hosts watch를 실행한 PC의 hosts 파일에 적용됩니다.</p></div></header>
+      <form id="hosts-form" class="panel host-editor">
+        <label for="hosts-text">INFRA ADMIN 관리 블록</label>
+        <textarea id="hosts-text" spellcheck="false" placeholder="10.10.0.12 dev-api-01"></textarea>
         <p id="hosts-message" role="status" hidden></p>
         <div class="page-actions">
-          <button id="hosts-reload" type="button">다시 불러오기</button>
           <button class="primary" id="hosts-save" type="submit" disabled>변경 저장</button>
+          <button id="hosts-reload" type="button">다시 불러오기</button>
         </div>
       </form>
     </main>
-    <main id="settings-page" class="content" hidden>
-      <header class="page-header"><h1>설정</h1></header>
-      <form id="password-form" class="settings-card" aria-labelledby="password-title">
-        <h2 id="password-title">비밀번호 변경</h2>
-        <div class="form-grid settings-fields">
-          <div class="field full"><label for="current-password">현재 비밀번호</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div>
-          <div class="field"><label for="new-password">새 비밀번호</label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" required></div>
-          <div class="field"><label for="new-confirm">새 비밀번호 확인</label><input id="new-confirm" name="confirm" type="password" autocomplete="new-password" required></div>
-        </div>
-        <p class="error" id="password-error" role="alert" hidden></p>
-        <p id="account-message" role="status" hidden></p>
-        <div><button type="submit" class="primary">비밀번호 저장</button></div>
-      </form>
-      <section id="user-settings" class="settings-card" aria-labelledby="users-title" hidden>
-        <div><h2 id="users-title">사용자 접속 권한</h2><p>사용자에게 접속을 허용할 VM을 선택합니다.</p></div>
-        <p id="users-empty" hidden>가입한 사용자가 없습니다.</p>
-        <form id="grants-form" hidden>
-          <label class="settings-fields">사용자<select id="settings-user"></select></label>
-          <p id="user-details" class="user-details"></p>
-          <fieldset class="grant-list"><legend>접속 가능한 VM</legend><div id="vm-grants"></div></fieldset>
-          <div class="page-actions"><button type="submit" class="primary">접속 권한 저장</button><button type="button" class="danger" id="delete-user">계정 삭제</button></div>
-        </form>
-        <p class="error" id="users-error" role="alert" hidden></p>
-        <p id="users-message" role="status" hidden></p>
+
+    <main id="cli-page" class="content narrow" hidden>
+      <header class="page-header"><div><h1>CLI</h1><p>터미널에서 서버 이름으로 접속하고 포트를 연결합니다.</p></div></header>
+      <section id="approval" class="panel approval" aria-labelledby="approval-title" hidden>
+        <h2 id="approval-title"></h2>
+        <p>터미널에 표시된 코드와 같은지 확인하세요. 직접 실행한 로그인이 아니라면 거절하세요.</p>
+        <p id="approval-code" class="code"></p>
+        <div class="page-actions"><button type="button" class="primary" id="approve">승인</button><button type="button" id="deny">거절</button></div>
+      </section>
+      <p id="cli-message" role="status" hidden></p>
+      <p id="cli-error" class="error" role="alert" hidden></p>
+      <section class="panel section" id="cli-install">
+        <h2>설치와 로그인</h2>
+        <p id="install-text">macOS와 Linux 터미널에서 실행하세요. 설치가 끝나면 브라우저가 열리고, 승인을 누르면 로그인됩니다.</p>
+        <div class="copy"><code id="install-command"></code><button type="button" class="quiet" data-copy="install-command">복사</button></div>
+        <p id="install-windows" class="hint">Windows에서는 <a href="/cli/infra-admin-windows-amd64.exe" download="infra-admin.exe">infra-admin.exe</a>를 내려받아 PATH에 있는 폴더에 넣으세요.</p>
+      </section>
+      <section class="panel section">
+        <h2>자주 쓰는 명령</h2>
+        <dl class="commands">
+          <dt><code>infra-admin</code></dt><dd>서버 목록에서 골라 접속</dd>
+          <dt><code>infra-admin dev-api-01</code></dt><dd>이름으로 바로 접속</dd>
+          <dt><code>infra-admin forward dev-db-01 15432 5432</code></dt><dd>서버의 5432 포트를 내 PC의 15432로 연결</dd>
+          <dt><code>infra-admin login</code></dt><dd>다시 로그인</dd>
+        </dl>
+      </section>
+      <section class="panel section">
+        <h2>연결된 기기</h2>
+        <p>로그인은 30일 동안 유지됩니다. 쓰지 않는 기기는 연결을 해제하세요.</p>
+        <ul id="devices" class="devices"></ul>
+        <p id="devices-empty" class="hint" hidden>연결된 기기가 없습니다.</p>
+        <form id="code-form" class="code-form"><label for="code-input">터미널의 확인 코드 입력</label><input id="code-input" name="code" autocomplete="off" autocapitalize="characters" maxlength="9" placeholder="ABCD-2345" pattern="[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}" required><button>확인</button></form>
       </section>
     </main>
-    <main class="content" id="activity-page" hidden><header class="page-header"><h1>접속 이력</h1></header><div class="activity-tools"><label>이력 검색<input id="activity-search" type="search" placeholder="VM, 사용자, 상태"></label><label>접속 경로<select id="activity-channel"><option value="">모든 경로</option><option>웹</option><option>CLI</option><option>CLI 포워딩</option></select></label><label class="check-field"><input id="active-only" type="checkbox">진행 중만</label></div><p id="activity-error" role="alert"></p><div class="inventory table-wrap"><table><thead><tr><th>VM</th><th>사용자</th><th>경로</th><th>시작</th><th>종료</th><th>상태</th><th></th></tr></thead><tbody id="activity-rows"></tbody></table><p id="activity-empty" class="empty">접속 기록이 없습니다.</p></div></main>
-    <main class="content" id="audit-page" hidden>
-      <header class="page-header"><div><h1>작업 기록</h1><p>VM, 권한, 계정을 바꾼 기록입니다. 최근 1,000건을 표시합니다.</p></div></header>
-      <div class="activity-tools"><label>기록 검색<input id="audit-search" type="search" placeholder="작업, 대상, 작업자"></label></div>
-      <p id="audit-error" role="alert"></p>
-      <div class="inventory table-wrap"><table><thead><tr><th scope="col">작업</th><th scope="col">대상</th><th scope="col">작업자</th><th scope="col">시각</th></tr></thead><tbody id="audit-rows"></tbody></table><p id="audit-empty" class="empty">작업 기록이 없습니다.</p></div>
+
+    <main id="settings-page" class="content narrow" hidden>
+      <header class="page-header"><h1>내 계정</h1></header>
+      <p id="must-change" class="advice notice" hidden>임시 비밀번호로 로그인했습니다. 새 비밀번호로 바꾸면 계속할 수 있습니다.</p>
+      <form id="password-form" class="panel section" aria-labelledby="password-title">
+        <h2 id="password-title">비밀번호 변경</h2>
+        <p>변경하면 다른 브라우저와 CLI 기기에서 로그아웃됩니다.</p>
+        <div class="field"><label for="current-password">현재 비밀번호</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div>
+        <div class="field"><label for="new-password">새 비밀번호</label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" required></div>
+        <div class="field"><label for="new-confirm">새 비밀번호 확인</label><input id="new-confirm" name="confirm" type="password" autocomplete="new-password" required></div>
+        <p class="error" id="password-error" role="alert" hidden></p>
+        <p id="account-message" role="status" hidden></p>
+        <div><button type="submit" class="primary">비밀번호 변경</button></div>
+      </form>
     </main>
   </div>
-  <dialog id="detail-dialog"><form id="private-form" class="dialog-body"><header class="dialog-header"><h2 id="detail-title"></h2><button type="button" data-close="detail-dialog" aria-label="닫기">×</button></header><dl id="detail-values"></dl><label>접속 네트워크<select id="detail-network"></select></label><button type="button" class="primary" id="detail-connect">터미널 열기</button><h3>내 SSH 계정</h3><label>SSH 사용자<input name="username" autocomplete="off" required></label><div class="credentials full">
-          <label>SSH 인증 방식<select name="auth"><option value="">비밀번호</option><option value="key">SSH 키</option></select></label>
-          <div class="field" data-auth=""><label for="private-password">SSH 비밀번호</label><input id="private-password" name="password" type="password" autocomplete="new-password"></div>
-          <div class="field" data-auth="key"><label for="private-key">SSH 개인 키</label><textarea id="private-key" class="key-input" name="sshKey" spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea><input type="file" class="key-file" aria-label="개인 키 파일 선택"></div>
-          <div class="field" data-auth="key"><label for="private-passphrase">키 암호 (걸려 있는 경우)</label><input id="private-passphrase" name="sshPassphrase" type="password" autocomplete="off"></div></div><div><button>내 계정 저장</button> <button type="button" id="private-remove">기본 계정 사용</button></div><p id="private-message" role="status"></p><section id="host-key-section" hidden><h3>SSH 서버 키</h3><p>VM을 재설치해 키가 바뀐 것을 확인했다면 초기화하세요. 다음 연결에서 새 키를 기억합니다.</p><button type="button" class="danger" id="reset-host-key">서버 키 초기화</button></section></form></dialog>
 
   <dialog id="vm-dialog" aria-labelledby="vm-title">
     <form id="vm-form" class="dialog-body">
-      <header class="dialog-header"><h2 id="vm-title">VM 등록</h2><button class="icon-btn" type="button" data-close="vm-dialog" aria-label="닫기">×</button></header>
+      <header class="dialog-header"><h2 id="vm-title">서버 등록</h2><button class="icon-btn" type="button" data-close="vm-dialog" aria-label="닫기">×</button></header>
       <div class="form-grid">
         <label>별칭<input name="alias" required autofocus maxlength="63" placeholder="dev-api-01"></label>
+        <label>프로젝트<select name="workspace" required></select></label>
         <label>그룹<select name="group" id="group-options"><option value="미분류">미분류</option></select></label>
         <label>IP 또는 DNS 이름<input name="address" required maxlength="254" placeholder="10.10.0.12"></label>
         <label>SSH 포트<input name="port" type="number" min="1" max="65535" value="22" required></label>
-        <label class="full">SSH 계정<input name="username" required maxlength="64" placeholder="ubuntu"></label>
+        <label>SSH 계정<input name="username" required maxlength="64" placeholder="ubuntu"></label>
         <div class="credentials full">
           <label>SSH 인증 방식<select name="auth"><option value="">비밀번호</option><option value="key">SSH 키</option></select></label>
           <div class="field" data-auth=""><label for="ssh-password">SSH 비밀번호</label><input id="ssh-password" name="sshPassword" type="password" autocomplete="new-password" aria-describedby="password-hint"></div>
@@ -207,7 +355,6 @@
       <details class="more" id="vm-more">
         <summary>추가 정보</summary>
         <div class="form-grid">
-          <label>작업 공간<input name="workspace" maxlength="48" placeholder="기본"></label>
           <label>담당자<input name="owner" maxlength="80"></label>
           <label>태그<input name="tags" maxlength="600" placeholder="api, seoul"></label>
           <label>VPN 접속 IP<input name="vpnAddress" maxlength="45"></label>
@@ -227,7 +374,21 @@
       <label class="field" for="host-candidates">서버 컴퓨터의 hosts 항목<select id="host-candidates" size="7" required disabled></select></label>
       <p id="host-import-message" role="status" hidden></p>
       <p id="host-import-error" class="error" role="alert" hidden></p>
-      <footer class="dialog-actions"><div><button type="button" data-close="host-import-dialog">취소</button><button class="primary" id="host-import-next" type="submit" disabled>VM 등록으로</button></div></footer>
+      <footer class="dialog-actions"><div><button type="button" data-close="host-import-dialog">취소</button><button class="primary" id="host-import-next" type="submit" disabled>서버 등록으로</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="project-dialog" aria-labelledby="project-title">
+    <form id="project-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="project-title">프로젝트 생성</h2><button class="icon-btn" type="button" data-close="project-dialog" aria-label="닫기">×</button></header>
+      <div class="form-grid">
+        <label class="full">이름<input name="name" maxlength="48" required></label>
+        <label class="full">소개<textarea name="description" maxlength="300"></textarea></label>
+        <label class="checkbox-field full"><input name="accepting" type="checkbox">참가 신청 받기</label>
+        <p class="hint full">켜면 모든 사용자가 프로젝트 이름과 소개를 보고 신청할 수 있습니다. 서버는 승인된 뒤에 보입니다.</p>
+      </div>
+      <p class="error" id="project-form-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><div><button type="button" data-close="project-dialog">취소</button><button type="submit" class="primary" id="project-save">생성</button></div></footer>
     </form>
   </dialog>
 

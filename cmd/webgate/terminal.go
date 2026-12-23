@@ -44,7 +44,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		return
 	}
 	if !a.mayConnect(session, r.PathValue("id")) {
-		writeError(w, http.StatusForbidden, "이 VM에 접속할 권한이 없습니다")
+		writeError(w, http.StatusForbidden, "이 서버에 접속할 권한이 없습니다")
 		return
 	}
 	vm, password, err := a.store.SSHCredentials(r.PathValue("id"))
@@ -67,7 +67,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		}
 		defer clear(pw)
 		if private.Address != vm.Address || private.Port != vm.Port {
-			writeError(w, 409, "VM 주소 변경 후 개인 계정을 다시 등록하세요")
+			writeError(w, 409, "서버 주소 변경 후 개인 계정을 다시 등록하세요")
 			return
 		}
 		vm.Username, vm.Auth = private.Username, private.Auth

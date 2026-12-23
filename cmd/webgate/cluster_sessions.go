@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -19,14 +17,14 @@ import (
 type sharedSession struct {
 	User    string
 	CLI     bool
+	Device  string `json:",omitempty"`
 	Epoch   int64
 	Expires time.Time
 }
 
-func sessionKey(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return "infra:session:" + hex.EncodeToString(sum[:])
-}
+const sessionPrefix = "infra:session:"
+
+func sessionKey(token string) string { return sessionPrefix + hashToken(token) }
 
 func epochKey(user string) string { return "infra:epoch:" + user }
 
@@ -75,7 +73,7 @@ func (c *cluster) findSession(token string) (loginSession, bool) {
 	return session, epoch == saved.Epoch
 }
 
-func (c *cluster) saveSession(w http.ResponseWriter, token string, cli bool, user, previous string, epoch int64) bool {
+func (c *cluster) saveSession(w http.ResponseWriter, token string, cli bool, user, previous string, epoch int64, device string) bool {
 	replaced, ok := c.findSession(previous)
 	rotates := ok && replaced.cli && replaced.user == user
 	ctx, cancel := storageContext()
@@ -98,7 +96,11 @@ func (c *cluster) saveSession(w http.ResponseWriter, token string, cli bool, use
 		writeError(w, http.StatusTooManyRequests, "활성 로그인 세션이 너무 많습니다")
 		return false
 	}
-	session := sharedSession{User: user, CLI: cli, Epoch: epoch, Expires: now.Add(sessionDuration)}
+	duration := sessionDuration
+	if cli {
+		duration = cliSessionDuration
+	}
+	session := sharedSession{User: user, CLI: cli, Device: device, Epoch: epoch, Expires: now.Add(duration)}
 	raw, err := json.Marshal(session)
 	if err != nil {
 		writeStoreError(w, err)
@@ -110,9 +112,9 @@ func (c *cluster) saveSession(w http.ResponseWriter, token string, cli bool, use
 			p.Del(ctx, replaced.key)
 			p.ZRem(ctx, "infra:user-sessions:"+replaced.user, replaced.key)
 		}
-		p.Set(ctx, key, raw, sessionDuration)
+		p.Set(ctx, key, raw, duration)
 		p.ZAdd(ctx, index, redis.Z{Score: float64(session.Expires.Unix()), Member: key})
-		p.Expire(ctx, index, sessionDuration)
+		p.Expire(ctx, index, cliSessionDuration) // the longest a member can last
 		return nil
 	})
 	if err != nil {
@@ -123,15 +125,7 @@ func (c *cluster) saveSession(w http.ResponseWriter, token string, cli bool, use
 
 func (c *cluster) revokeToken(token string) error {
 	session, _ := c.findSession(token)
-	ctx, cancel := storageContext()
-	defer cancel()
-	key := sessionKey(token)
-	_, err := c.redis.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		p.Del(ctx, key)
-		p.ZRem(ctx, "infra:user-sessions:"+session.user, key)
-		return nil
-	})
-	return err
+	return c.dropSession(session.user, sessionKey(token))
 }
 
 func (c *cluster) revokeUser(user string) error {

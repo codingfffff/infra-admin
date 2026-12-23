@@ -58,12 +58,19 @@ func (l *auditLog) save(entry auditEntry) error {
 	return infra.WriteAtomic(l.path, data, 0600)
 }
 
+// setupAdminName stands for the administrator created at setup. No account can register it.
+const setupAdminName = "관리자"
+
+func actorName(user string) string {
+	if user == "" {
+		return setupAdminName
+	}
+	return user
+}
+
 // record notes a change that has already been made, so a failure is logged instead of reported as a failed change.
 func (a *app) record(actor, action, target string) {
-	if actor == "" {
-		actor = "관리자"
-	}
-	if err := a.audit.save(auditEntry{At: time.Now().UTC(), Actor: actor, Action: action, Target: target}); err != nil {
+	if err := a.audit.save(auditEntry{At: time.Now().UTC(), Actor: actorName(actor), Action: action, Target: target}); err != nil {
 		log.Printf("작업 기록 저장 실패: %s %s: %v", action, target, err)
 	}
 }

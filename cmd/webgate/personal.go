@@ -48,7 +48,7 @@ func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
 	s := requestPrincipal(r)
 	id := r.PathValue("id")
 	if !a.mayConnect(s, id) {
-		writeError(w, 403, "VM 권한이 필요합니다")
+		writeError(w, 403, "서버 권한이 필요합니다")
 		return
 	}
 	a.personalMu.Lock()

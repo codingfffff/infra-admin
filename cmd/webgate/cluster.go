@@ -237,6 +237,54 @@ func (s sharedHosts) Update(change func(infra.HostOverrides) (infra.HostOverride
 	})
 }
 
+func (c *cluster) projectData() (projectData, error) {
+	ctx, cancel := storageContext()
+	defer cancel()
+	return loadProjects(ctx, c.db)
+}
+
+func loadProjects(ctx context.Context, q querier) (projectData, error) {
+	var data projectData
+	rows, err := q.Query(ctx, "SELECT name, description, accepting FROM projects ORDER BY name")
+	if err != nil {
+		return data, err
+	}
+	if data.Projects, err = pgx.CollectRows(rows, pgx.RowToStructByPos[project]); err != nil {
+		return data, err
+	}
+	rows, err = q.Query(ctx, `SELECT id, username, project, reason, days, status, created, decided_by, decided_at
+		FROM join_requests ORDER BY created, id`)
+	if err != nil {
+		return data, err
+	}
+	data.Requests, err = pgx.CollectRows(rows, pgx.RowToStructByPos[joinRequest])
+	return data, err
+}
+
+func (c *cluster) updateProjects(change func(*projectData) error) error {
+	return c.exclusive("projects", func(ctx context.Context, tx pgx.Tx) error {
+		data, err := loadProjects(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := change(&data); err != nil {
+			return err
+		}
+		batch := &pgx.Batch{}
+		batch.Queue("DELETE FROM projects")
+		batch.Queue("DELETE FROM join_requests")
+		for _, p := range data.Projects {
+			batch.Queue("INSERT INTO projects (name, description, accepting) VALUES ($1, $2, $3)", p.Name, p.Description, p.Accepting)
+		}
+		for _, q := range data.Requests {
+			batch.Queue(`INSERT INTO join_requests (id, username, project, reason, days, status, created, decided_by, decided_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+				q.ID, q.Username, q.Project, q.Reason, q.Days, q.Status, q.Created, q.DecidedBy, q.DecidedAt)
+		}
+		return tx.SendBatch(ctx, batch).Close()
+	})
+}
+
 func (c *cluster) admin() (adminCredentials, error) {
 	ctx, cancel := storageContext()
 	defer cancel()
@@ -263,13 +311,13 @@ func (c *cluster) users(where string, args ...any) ([]registeredUser, error) {
 }
 
 func queryUsers(ctx context.Context, q querier, where string, args ...any) ([]registeredUser, error) {
-	rows, err := q.Query(ctx, "SELECT username, name, phone, organization, password_hash, vm_ids, workspaces FROM users "+where, args...)
+	rows, err := q.Query(ctx, "SELECT username, name, phone, organization, password_hash, vm_ids, memberships, is_admin, disabled, must_change, last_login FROM users "+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (registeredUser, error) {
 		var u registeredUser
-		err := row.Scan(&u.Username, &u.Name, &u.Phone, &u.Organization, &u.Hash, &u.VMIDs, &u.Workspaces)
+		err := row.Scan(&u.Username, &u.Name, &u.Phone, &u.Organization, &u.Hash, &u.VMIDs, &u.Memberships, &u.Admin, &u.Disabled, &u.MustChange, &u.LastLogin)
 		return u, err
 	})
 }
@@ -280,12 +328,13 @@ func (c *cluster) insertUser(user registeredUser) error {
 	if user.VMIDs == nil {
 		user.VMIDs = []string{}
 	}
-	if user.Workspaces == nil {
-		user.Workspaces = []string{}
+	if user.Memberships == nil {
+		user.Memberships = []membership{}
 	}
-	result, err := c.db.Exec(ctx, `INSERT INTO users (username, name, phone, organization, password_hash, vm_ids, workspaces)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
-		user.Username, user.Name, user.Phone, user.Organization, user.Hash, user.VMIDs, user.Workspaces)
+	result, err := c.db.Exec(ctx, `INSERT INTO users (username, name, phone, organization, password_hash, vm_ids, memberships,
+		is_admin, disabled, must_change, last_login) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING`,
+		user.Username, user.Name, user.Phone, user.Organization, user.Hash, user.VMIDs, user.Memberships,
+		user.Admin, user.Disabled, user.MustChange, user.LastLogin)
 	if err == nil && result.RowsAffected() == 0 {
 		return errDuplicateUser
 	}
@@ -306,8 +355,9 @@ func (c *cluster) changeUser(name string, change func(*registeredUser)) error {
 		}
 		user := found[0]
 		change(&user)
-		_, err = tx.Exec(ctx, "UPDATE users SET password_hash = $2, vm_ids = $3, workspaces = $4 WHERE username = $1",
-			name, user.Hash, user.VMIDs, user.Workspaces)
+		_, err = tx.Exec(ctx, `UPDATE users SET password_hash = $2, vm_ids = $3, memberships = $4, is_admin = $5, disabled = $6,
+			must_change = $7, last_login = $8 WHERE username = $1`,
+			name, user.Hash, user.VMIDs, user.Memberships, user.Admin, user.Disabled, user.MustChange, user.LastLogin)
 		return err
 	})
 }

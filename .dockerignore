@@ -4,7 +4,9 @@
 !go.sum
 !package.json
 !package-lock.json
+!main.go
 !cmd/
+!cmd/*.go
 !cmd/webgate/
 !cmd/webgate/**
 !internal/

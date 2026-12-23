@@ -102,6 +102,12 @@ func TestKeyLoginAndAudit(t *testing.T) {
 	if list := call("GET", "/api/audit", nil, 200); strings.Index(list, "VM 삭제") > strings.Index(list, "VM 등록") {
 		t.Fatal("audit log is not newest first")
 	}
+	if a.users, err = openUsers(filepath.Join(dir, "users.json")); err == nil {
+		err = a.users.register(registeredUser{userProfile: userProfile{Username: "member"}})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	token, _ = a.issueSession(httptest.NewRecorder(), false, "member", "", 0)
 	call("GET", "/api/audit", nil, 403)
 }

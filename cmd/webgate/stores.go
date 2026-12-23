@@ -46,6 +46,9 @@ func (a *app) openFiles(dir string) error {
 	if err = a.audit.load(filepath.Join(dir, "audit.json")); err != nil {
 		return err
 	}
+	if err = a.projects.load(filepath.Join(dir, "projects.json")); err != nil {
+		return err
+	}
 	return a.activity.load(filepath.Join(dir, "connections.json"))
 }
 
@@ -73,6 +76,7 @@ func (a *app) openShared(createKey bool) error {
 	a.users = &userStore{db: a.cluster}
 	a.activity.db = a.cluster
 	a.audit.db = a.cluster
+	a.projects.db = a.cluster
 	a.checks.db = a.cluster.redis
 	return nil
 }
@@ -123,6 +127,9 @@ func (a *app) importFrom(dir string) error {
 	if err = source.audit.load(filepath.Join(dir, "audit.json")); err != nil {
 		return err
 	}
+	if err = source.projects.load(filepath.Join(dir, "projects.json")); err != nil {
+		return err
+	}
 	// The VM list goes first because it refuses a target that is already in use.
 	if err = a.store.ImportFrom(source.store); err != nil {
 		return err
@@ -146,6 +153,9 @@ func (a *app) importFrom(dir string) error {
 		if err = a.cluster.insertUser(user); err != nil {
 			return fmt.Errorf("사용자 %s: %w", user.Username, err)
 		}
+	}
+	if err = a.projects.update(func(data *projectData) error { *data = source.projects.data; return nil }); err != nil {
+		return err
 	}
 	for _, event := range source.activity.recent {
 		if event.Ended == nil { // The standalone server recorded no end time.
