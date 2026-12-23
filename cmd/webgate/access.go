@@ -27,6 +27,11 @@ func (a *app) requireWebAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return a.access(next, true, true)
 }
 
+// requireBrowser refuses CLI tokens, so a CLI cannot approve or manage other devices.
+func (a *app) requireBrowser(next http.HandlerFunc) http.HandlerFunc {
+	return a.access(next, false, true)
+}
+
 func (a *app) access(next http.HandlerFunc, adminOnly, browserOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		readOnly := r.Method == http.MethodGet || r.Method == http.MethodHead
@@ -34,16 +39,37 @@ func (a *app) access(next http.HandlerFunc, adminOnly, browserOnly bool) http.Ha
 		if !ok && readOnly && !browserOnly {
 			session, ok = a.cliSession(r)
 		}
+		if ok {
+			var err error
+			if session.account, ok, err = a.account(session.user); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "로그인이 필요합니다")
 			return
 		}
-		if (adminOnly && session.user != "") || (!readOnly && r.Header.Get("Origin") != a.requestOrigin(r)) {
+		if (adminOnly && !session.account.Admin) || (!readOnly && r.Header.Get("Origin") != a.requestOrigin(r)) {
 			writeError(w, http.StatusForbidden, "이 작업을 수행할 권한이 없습니다")
+			return
+		}
+		if session.account.MustChange && r.URL.Path != "/api/session" && r.URL.Path != "/api/account/password" {
+			writeError(w, http.StatusForbidden, "임시 비밀번호를 먼저 변경하세요")
 			return
 		}
 		next(w, withPrincipal(r, session))
 	}
+}
+
+// account loads who a session belongs to. The administrator created at setup has no name here and always exists.
+// Reading it on every request makes a changed role or a disabled account count at once.
+func (a *app) account(name string) (userProfile, bool, error) {
+	if name == "" {
+		return userProfile{Admin: true}, true, nil
+	}
+	user, ok, err := a.users.find(name)
+	return user.userProfile, ok && !user.Disabled, err
 }
 
 func (a *app) visibleVMs(session loginSession) ([]infra.VM, error) {
@@ -56,16 +82,13 @@ func (a *app) visibleVMs(session loginSession) ([]infra.VM, error) {
 
 // permitted selects the VMs that a session may open.
 func (a *app) permitted(session loginSession, all []infra.VM) ([]infra.VM, error) {
-	if session.user == "" {
-		return all, nil
-	}
-	user, _, err := a.users.find(session.user)
+	account, ok, err := a.account(session.user)
 	if err != nil {
 		return nil, err
 	}
-	vms := make([]infra.VM, 0, len(user.VMIDs))
+	vms := []infra.VM{}
 	for _, vm := range all {
-		if slices.Contains(user.VMIDs, vm.ID) || slices.Contains(user.Workspaces, workspaceName(vm)) {
+		if ok && !account.MustChange && (account.Admin || slices.Contains(account.VMIDs, vm.ID) || account.roleIn(workspaceName(vm)) != "") {
 			vms = append(vms, vm)
 		}
 	}
@@ -100,19 +123,30 @@ func (a *app) revokeUserSessions(username string) error {
 			delete(a.sessions, token)
 		}
 	}
+	for id, request := range a.approvals {
+		if request.Status == "approved" && request.User == username {
+			delete(a.approvals, id)
+		}
+	}
 	return nil
 }
 
-func sessionRole(user string) string {
-	if user == "" {
+func sessionRole(account userProfile) string {
+	if account.Admin {
 		return "admin"
 	}
 	return "user"
 }
 
+// cliRole describes a login to the CLI, which decides nothing from it.
+func (a *app) cliRole(user string) string {
+	account, _, _ := a.account(user)
+	return sessionRole(account)
+}
+
 func workspaceName(vm infra.VM) string {
 	if vm.Workspace == "" {
-		return "기본"
+		return defaultProject
 	}
 	return vm.Workspace
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -175,7 +176,7 @@ func setAdmin(args []string) error {
 	return nil
 }
 
-func (a *app) authenticate(w http.ResponseWriter, r *http.Request, onSuccess func(user string, epoch int64)) {
+func (a *app) authenticate(w http.ResponseWriter, r *http.Request, fromCLI bool, onSuccess func(user string, epoch int64)) {
 	var input struct {
 		Username string
 		Password string
@@ -218,9 +219,22 @@ func (a *app) authenticate(w http.ResponseWriter, r *http.Request, onSuccess fun
 		writeStoreError(w, err)
 		return
 	}
-	if a.verifyPassword(w, name, user.Hash, input.Password) {
-		onSuccess(name, userEpoch)
+	if !a.verifyPassword(w, name, user.Hash, input.Password) {
+		return
 	}
+	if user.Disabled {
+		writeError(w, http.StatusForbidden, "사용이 중지된 계정입니다. 시스템 관리자에게 문의하세요")
+		return
+	}
+	if user.MustChange && fromCLI {
+		writeError(w, http.StatusForbidden, "웹에서 임시 비밀번호를 먼저 변경하세요")
+		return
+	}
+	now := time.Now().UTC()
+	if err := a.users.change(name, func(user *registeredUser) { user.LastLogin = &now }); err != nil {
+		log.Printf("마지막 로그인 저장 실패: %v", err)
+	}
+	onSuccess(name, userEpoch)
 }
 
 // verifyPassword requires loginMu, which also serializes password changes and session creation.
@@ -356,13 +370,14 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 		}
 		hash, err := hashPassword(password)
 		if err == nil {
-			err = a.users.updateHash(name, hash)
+			err = a.users.updateHash(name, hash, false)
 		}
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
 	}
+	a.record(name, "비밀번호 변경", "본인 계정")
 	err := a.revokeUserSessions(name)
 	var epoch int64
 	if err == nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/managed"
 	"github.com/Gu1llaum-3/sshm/internal/ui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 func init() {
@@ -31,17 +32,18 @@ func ExecuteInfraAdmin() {
 
 func newManagedCommand(name string) *cobra.Command {
 	shortCommand := name == "infra-admin"
-	loadClient := managed.Load
+	loadClient := func(context.Context) (managed.Client, error) { return managed.Load() }
 	if shortCommand {
-		loadClient = managed.LoadLocalCLI
+		loadClient = loadOrSignIn
 	}
 	managedCmd := &cobra.Command{
 		Use:          name + " [별칭]",
+		Version:      AppVersion,
 		Short:        "웹에 등록한 VM을 SSHM에서 열기",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := loadClient()
+			client, err := loadClient(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -70,7 +72,7 @@ func newManagedCommand(name string) *cobra.Command {
 			})
 		},
 	}
-	managedCmd.PersistentFlags().String("workspace", os.Getenv("INFRA_WORKSPACE"), "작업 공간")
+	managedCmd.PersistentFlags().String("workspace", os.Getenv("INFRA_WORKSPACE"), "프로젝트")
 	managedCmd.PersistentFlags().String("network", os.Getenv("INFRA_NETWORK"), "접속 경로 (default 또는 vpn)")
 	managedCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		space, _ := cmd.Flags().GetString("workspace")
@@ -84,12 +86,15 @@ func newManagedCommand(name string) *cobra.Command {
 		return os.Setenv("INFRA_NETWORK", network)
 	}
 	var username string
+	var usePassword bool
 	loginCmd := &cobra.Command{
 		Use:   "login [서버 주소]",
-		Short: "SSHM Web 관리자 계정으로 로그인",
-		Args:  cobra.MaximumNArgs(1),
+		Short: "브라우저에서 승인해 로그인",
+		Long: "브라우저를 열어 이 기기의 로그인을 승인받습니다. 로그인은 30일 동안 유지됩니다.\n" +
+			"브라우저를 쓸 수 없는 서버에서는 --user로 아이디와 비밀번호를 입력해 로그인합니다.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			address := managed.DefaultURL
+			address := savedAddress()
 			if len(args) == 1 {
 				address = args[0]
 			}
@@ -97,20 +102,45 @@ func newManagedCommand(name string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !usePassword && username == "" {
+				_, err = signInWithBrowser(cmd.Context(), address)
+				return err
+			}
+			if username == "" {
+				username = "admin"
+			}
 			if _, err := signInManaged(cmd.Context(), address, username); err != nil {
+				if errors.Is(err, managed.ErrLoginRequired) {
+					return errors.New("아이디 또는 비밀번호를 확인하세요")
+				}
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "로그인했습니다.")
 			return nil
 		},
 	}
-	loginCmd.Flags().StringVar(&username, "user", "admin", "SSHM Web 관리자 아이디")
+	loginCmd.Flags().StringVar(&username, "user", "", "브라우저 대신 비밀번호로 로그인할 아이디")
+	loginCmd.Flags().BoolVar(&usePassword, "password", false, "브라우저 대신 비밀번호로 로그인")
+	logoutCmd := &cobra.Command{
+		Use: "logout", Short: "이 기기의 로그인 해제", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, err := managed.Load()
+			if err != nil {
+				return err
+			}
+			if err := client.SignOut(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "로그아웃했습니다.")
+			return nil
+		},
+	}
 	connectCmd := &cobra.Command{
 		Use:   "connect <별칭>",
 		Short: "등록된 정보로 SSH 연결",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := loadClient()
+			client, err := loadClient(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -122,7 +152,7 @@ func newManagedCommand(name string) *cobra.Command {
 		hostsCmd.AddCommand(managedHostsCommand(watch))
 	}
 	forward := &cobra.Command{Use: "forward <VM별칭> <로컬포트> <VM포트>", Short: "로컬 포트를 VM 내부 서비스에 연결", Args: cobra.ExactArgs(3), RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := loadClient()
+		client, err := loadClient(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -146,7 +176,7 @@ func newManagedCommand(name string) *cobra.Command {
 	list := &cobra.Command{
 		Use: "list", Short: "접근 가능한 VM의 주소와 최근 연결 상태를 JSON으로 출력", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := loadClient()
+			client, err := loadClient(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -186,13 +216,59 @@ func newManagedCommand(name string) *cobra.Command {
 		},
 	}
 	managedCmd.AddCommand(list)
-	managedCmd.AddCommand(loginCmd, connectCmd, hostsCmd)
+	managedCmd.AddCommand(loginCmd, logoutCmd, connectCmd, hostsCmd)
 	return managedCmd
+}
+
+// savedAddress is the server used last, so signing in again needs no address.
+func savedAddress() string {
+	if client, err := managed.Load(); err == nil && client.URL != "" {
+		return client.URL
+	}
+	return managed.DefaultURL
+}
+
+// loadOrSignIn starts a browser login when the saved one is missing or expired and someone is there to approve it.
+func loadOrSignIn(ctx context.Context) (managed.Client, error) {
+	client, err := managed.LoadLocalCLI(ctx)
+	if !errors.Is(err, managed.ErrLoginRequired) || os.Getenv("SSHM_MANAGED_TOKEN") != "" || os.Getenv("SSHM_MANAGED_TOKEN_FILE") != "" ||
+		!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
+		return client, err
+	}
+	return signInWithBrowser(ctx, savedAddress())
+}
+
+func signInWithBrowser(ctx context.Context, address string) (managed.Client, error) {
+	client := managed.Client{URL: address}
+	if previous, err := managed.Load(); err == nil && previous.URL == address {
+		client.Token = previous.Token
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	approval, err := client.RequestApproval(ctx)
+	if err != nil {
+		return client, err
+	}
+	page := client.ApprovalURL(approval)
+	fmt.Fprintf(os.Stderr, "\n  확인 코드  %s\n\n브라우저에서 같은 코드인지 확인하고 승인하세요.\n%s\n\n", approval.Code, page)
+	if err := managed.OpenBrowser(page); err != nil {
+		fmt.Fprintln(os.Stderr, "브라우저를 열지 못했습니다. 위 주소를 직접 여세요.")
+	}
+	fmt.Fprintln(os.Stderr, "승인을 기다리는 중입니다. (Ctrl+C 취소)")
+	client, err = client.AwaitApproval(ctx, approval, 2*time.Second)
+	if errors.Is(err, context.Canceled) {
+		return client, errors.New("로그인을 취소했습니다")
+	}
+	if err != nil {
+		return client, err
+	}
+	fmt.Fprintln(os.Stderr, "로그인했습니다.")
+	return client, client.Save()
 }
 
 func signInManaged(ctx context.Context, address, username string) (managed.Client, error) {
 	client := managed.Client{URL: address}
-	password, err := infra.PromptPassword("관리자 비밀번호 (" + username + ")")
+	password, err := infra.PromptPassword(username + " 비밀번호")
 	if err != nil {
 		return client, err
 	}

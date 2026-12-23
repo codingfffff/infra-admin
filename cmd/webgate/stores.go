@@ -43,6 +43,12 @@ func (a *app) openFiles(dir string) error {
 	if a.users, err = openUsers(filepath.Join(filepath.Dir(a.adminFile), "users.json")); err != nil {
 		return fmt.Errorf("사용자 계정 읽기: %w", err)
 	}
+	if err = a.audit.load(filepath.Join(dir, "audit.json")); err != nil {
+		return err
+	}
+	if err = a.projects.load(filepath.Join(dir, "projects.json")); err != nil {
+		return err
+	}
 	return a.activity.load(filepath.Join(dir, "connections.json"))
 }
 
@@ -69,6 +75,8 @@ func (a *app) openShared(createKey bool) error {
 	a.hostDocuments = infra.OpenSharedHostsDocuments(sharedHosts{a.cluster}, a.store)
 	a.users = &userStore{db: a.cluster}
 	a.activity.db = a.cluster
+	a.audit.db = a.cluster
+	a.projects.db = a.cluster
 	a.checks.db = a.cluster.redis
 	return nil
 }
@@ -116,6 +124,12 @@ func (a *app) importFrom(dir string) error {
 	if err = source.activity.load(filepath.Join(dir, "connections.json")); err != nil {
 		return err
 	}
+	if err = source.audit.load(filepath.Join(dir, "audit.json")); err != nil {
+		return err
+	}
+	if err = source.projects.load(filepath.Join(dir, "projects.json")); err != nil {
+		return err
+	}
 	// The VM list goes first because it refuses a target that is already in use.
 	if err = a.store.ImportFrom(source.store); err != nil {
 		return err
@@ -140,11 +154,19 @@ func (a *app) importFrom(dir string) error {
 			return fmt.Errorf("사용자 %s: %w", user.Username, err)
 		}
 	}
+	if err = a.projects.update(func(data *projectData) error { *data = source.projects.data; return nil }); err != nil {
+		return err
+	}
 	for _, event := range source.activity.recent {
 		if event.Ended == nil { // The standalone server recorded no end time.
 			event.Ended = &event.Started
 		}
 		if err = a.cluster.insertConnection(event); err != nil {
+			return err
+		}
+	}
+	for _, entry := range source.audit.entries {
+		if err = a.cluster.insertAudit(entry); err != nil {
 			return err
 		}
 	}

@@ -68,9 +68,7 @@ func (l *activityLog) start(vmID, vm, user, channel string, cancel context.Cance
 	if err != nil {
 		return "", err
 	}
-	if user == "" {
-		user = "관리자"
-	}
+	user = actorName(user)
 	event := connectionEvent{ID: id, VMID: vmID, VM: vm, User: user, Channel: channel, Status: "연결 중", Started: time.Now().UTC()}
 	if l.db != nil {
 		if err := l.db.insertConnection(event); err != nil {
@@ -170,12 +168,14 @@ func (a *app) endActivity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+// closeUnavailable ends this server's connections to a VM that was deleted or whose user lost access.
+// An empty vmID reviews every connection. In a cluster sweepShells does the same work.
 func (a *app) closeUnavailable(vmID string, deleted bool) {
 	l := &a.activity
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, event := range l.recent {
-		if cancel := l.live[event.ID]; cancel != nil && event.VMID == vmID && (deleted || event.User != "관리자" && !a.mayConnect(loginSession{user: event.User}, vmID)) {
+		if cancel := l.live[event.ID]; cancel != nil && (vmID == "" || event.VMID == vmID) && (deleted || event.User != setupAdminName && !a.mayConnect(loginSession{user: event.User}, event.VMID)) {
 			cancel()
 		}
 	}

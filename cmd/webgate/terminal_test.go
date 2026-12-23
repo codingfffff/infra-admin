@@ -107,7 +107,7 @@ func TestSavedPasswordSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, err := managed.LoadLocalCLI()
+	local, err := managed.LoadLocalCLI(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

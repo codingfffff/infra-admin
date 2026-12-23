@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/Gu1llaum-3/sshm/internal/infra"
 	"github.com/Gu1llaum-3/sshm/internal/testssh"
 	"github.com/gorilla/websocket"
+	"golang.org/x/crypto/ssh"
 )
 
 // TestCluster runs separate api and gateway services on real PostgreSQL and Redis. Run it with scripts/test-cluster.sh.
@@ -41,9 +43,19 @@ func TestCluster(t *testing.T) {
 		return &app{cluster: c, role: role, terminals: make(chan struct{}, 8)}
 	}
 	api, gateway := open(roleAPI), open(roleGateway)
-	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections")
+	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests")
 	must(err)
 	must(api.cluster.redis.FlushDB(ctx).Err())
+	// A database created before SSH keys and the audit log is upgraded at startup.
+	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth; DROP TABLE audit, projects, join_requests;
+		ALTER TABLE users DROP COLUMN memberships, DROP COLUMN is_admin, DROP COLUMN disabled, DROP COLUMN must_change, DROP COLUMN last_login;
+		INSERT INTO users (username, name, phone, organization, password_hash, workspaces) VALUES ('old', '이름', '', '', 'x', '{개발,운영}')`)
+	must(err)
+	must(api.cluster.migrate())
+	must(api.cluster.migrate())
+	if upgraded, err := api.cluster.users("WHERE username = 'old'"); err != nil || len(upgraded) != 1 || len(upgraded[0].Memberships) != 2 || upgraded[0].roleIn("운영") != roleMember {
+		t.Fatalf("workspace grants after the upgrade: %+v %v", upgraded, err)
+	}
 
 	if err := gateway.openShared(false); err == nil {
 		t.Fatal("gateway started without an encryption key")
@@ -258,6 +270,30 @@ func TestCluster(t *testing.T) {
 	}
 	call("POST", "/api/login", `{"username":"someone","password":"x"}`, nil, 429)
 	call("POST", "/api/login", adminLogin, nil, 204)
+
+	testCLIApproval(t, web.URL, admin)
+	testProjects(t, web.URL, api, gateway)
+
+	// A key stored by the api service is used by the gateway.
+	signer, private := testssh.Key(t)
+	_, keyAddress, keyPort := testssh.StartKey(t, "testuser", signer.PublicKey())
+	block, err := ssh.MarshalPrivateKey(private, "")
+	must(err)
+	request, err := json.Marshal(map[string]any{"alias": "key-vm", "address": keyAddress, "port": keyPort, "username": "testuser",
+		"auth": "key", "sshKey": string(pem.EncodeToMemory(block))})
+	must(err)
+	raw, _ = call("POST", "/api/vms", string(request), admin, 201)
+	var keyVM infra.VM
+	must(json.Unmarshal([]byte(raw), &keyVM))
+	if status := gateway.checkVM(ctx, keyVM.ID); status != "ok" {
+		t.Fatalf("key login through the gateway: %s", status)
+	}
+	raw, _ = call("GET", "/api/audit", "", admin, 200)
+	for _, want := range []string{"VM 등록", "접속 권한 변경", "계정 삭제", "비밀번호 변경", "SSH 서버 키 초기화", "hosts 수정"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("audit log has no %q: %s", want, raw)
+		}
+	}
 
 	// Removing the VM closes even an administrator's shell.
 	ws = shell(admin, "")

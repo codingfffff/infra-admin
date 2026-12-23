@@ -20,7 +20,7 @@ import (
 
 const DefaultURL = "http://127.0.0.1:8788"
 
-var ErrLoginRequired = errors.New("관리자 로그인이 필요합니다")
+var ErrLoginRequired = errors.New("로그인이 필요합니다. infra-admin login을 실행하세요")
 
 type Client struct {
 	URL   string `json:"url"`
@@ -203,7 +203,10 @@ func (c Client) request(ctx context.Context, method, route string, data []byte, 
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%s 서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요: %w", c.URL, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted {

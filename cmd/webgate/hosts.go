@@ -21,7 +21,11 @@ func (a *app) hostCandidates(w http.ResponseWriter, _ *http.Request) {
 func (a *app) allowHosts(w http.ResponseWriter, r *http.Request, write bool) bool {
 	token := bearer(r)
 	cliSession, cli := a.findSession(token, true)
-	if (cli && cliSession.user == "") || matchesToken(token, a.hostsWriteToken) || (!write && matchesToken(token, a.hostsToken)) {
+	if cli {
+		account, ok, err := a.account(cliSession.user)
+		cli = err == nil && ok && account.Admin && !account.MustChange
+	}
+	if cli || matchesToken(token, a.hostsWriteToken) || (!write && matchesToken(token, a.hostsToken)) {
 		return true
 	}
 	_, session, ok := a.session(r)
@@ -29,7 +33,12 @@ func (a *app) allowHosts(w http.ResponseWriter, r *http.Request, write bool) boo
 		writeError(w, http.StatusUnauthorized, "로그인 또는 동기화 설정을 확인하세요")
 		return false
 	}
-	if session.user != "" {
+	account, active, err := a.account(session.user)
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	if !active || !account.Admin || account.MustChange {
 		writeError(w, http.StatusForbidden, "관리자만 hosts를 관리할 수 있습니다")
 		return false
 	}
@@ -67,6 +76,11 @@ func (a *app) updateHostsDocument(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeStoreError(w, err)
 	default:
+		actor := "hosts 동기화"
+		if _, session, browser := a.session(r); browser {
+			actor = session.user
+		}
+		a.record(actor, "hosts 수정", "관리 블록")
 		writeJSON(w, http.StatusOK, doc)
 	}
 }

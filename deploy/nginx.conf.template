@@ -59,7 +59,7 @@ server {
         proxy_send_timeout 7500s;
         proxy_pass $gateway;
     }
-    location ~ ^/api/(login|cli/login|signup|account/password)$ {
+    location ~ ^/api/(login|cli/login|cli/authorize|signup|account/password|account/cli-requests/.+)$ {
         limit_req zone=login burst=10 nodelay;
         proxy_pass $was;
     }
