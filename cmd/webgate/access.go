@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"slices"
 
@@ -45,41 +46,52 @@ func (a *app) access(next http.HandlerFunc, adminOnly, browserOnly bool) http.Ha
 	}
 }
 
-func (a *app) visibleVMs(session loginSession) []infra.VM {
-	all := a.store.List()
-	if session.user == "" {
-		return all
+func (a *app) visibleVMs(session loginSession) ([]infra.VM, error) {
+	all, err := a.store.List()
+	if err != nil {
+		return nil, err
 	}
-	user, _ := a.users.find(session.user)
+	return a.permitted(session, all)
+}
+
+// permitted selects the VMs that a session may open.
+func (a *app) permitted(session loginSession, all []infra.VM) ([]infra.VM, error) {
+	if session.user == "" {
+		return all, nil
+	}
+	user, _, err := a.users.find(session.user)
+	if err != nil {
+		return nil, err
+	}
 	vms := make([]infra.VM, 0, len(user.VMIDs))
 	for _, vm := range all {
 		if slices.Contains(user.VMIDs, vm.ID) || slices.Contains(user.Workspaces, workspaceName(vm)) {
 			vms = append(vms, vm)
 		}
 	}
-	return vms
+	return vms, nil
+}
+
+func hasID(id string) func(infra.VM) bool {
+	return func(vm infra.VM) bool { return vm.ID == id }
 }
 
 func (a *app) mayConnect(session loginSession, vmID string) bool {
 	if session.user == "" {
 		return true
 	}
-	user, ok := a.users.find(session.user)
-	if !ok {
+	vms, err := a.visibleVMs(session)
+	if err != nil {
+		log.Printf("접속 권한 확인 실패: %v", err)
 		return false
 	}
-	if slices.Contains(user.VMIDs, vmID) {
-		return true
-	}
-	for _, vm := range a.store.List() {
-		if vm.ID == vmID {
-			return slices.Contains(user.Workspaces, workspaceName(vm))
-		}
-	}
-	return false
+	return slices.ContainsFunc(vms, hasID(vmID))
 }
 
-func (a *app) revokeUserSessions(username string) {
+func (a *app) revokeUserSessions(username string) error {
+	if a.cluster != nil {
+		return a.cluster.revokeUser(username)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for token, session := range a.sessions {
@@ -88,6 +100,7 @@ func (a *app) revokeUserSessions(username string) {
 			delete(a.sessions, token)
 		}
 	}
+	return nil
 }
 
 func sessionRole(user string) string {

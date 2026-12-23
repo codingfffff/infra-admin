@@ -152,30 +152,65 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 
-type Inventory struct {
-	mu     sync.RWMutex
-	path   string
-	secret cipher.AEAD
-	vms    []record
-	groups []string
+// InventoryBackend persists the VM list. Update must run its callback exclusively and store the result atomically.
+type InventoryBackend interface {
+	Read() (InventoryData, error)
+	Update(func(*InventoryData) error) error
 }
 
-type inventoryFile struct {
-	VMs    []record `json:"vms"`
+type Inventory struct {
+	backend InventoryBackend
+	secret  cipher.AEAD
+}
+
+type InventoryData struct {
+	VMs    []Record `json:"vms"`
 	Groups []string `json:"groups"`
 }
 
-type record struct {
+type Record struct {
 	VM
 	HostKey           string `json:"hostKey,omitempty"`
 	EncryptedPassword []byte `json:"encryptedPassword"`
 }
 
+// errUnchanged ends an update early without writing or reporting a failure.
+var errUnchanged = errors.New("변경 없음")
+
+type fileInventory struct {
+	mu   sync.RWMutex
+	path string
+	data InventoryData
+}
+
+func (f *fileInventory) Read() (InventoryData, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.data, nil
+}
+
+func (f *fileInventory) Update(change func(*InventoryData) error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	next := InventoryData{VMs: slices.Clone(f.data.VMs), Groups: slices.Clone(f.data.Groups)}
+	if err := change(&next); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := WriteAtomic(f.path, append(raw, '\n'), 0600); err != nil {
+		return fmt.Errorf("VM 인벤토리 저장: %w", err)
+	}
+	f.data = next
+	return nil
+}
+
 func OpenInventory(path, keyPath string) (*Inventory, error) {
-	s := &Inventory{path: path, vms: []record{}}
+	inventory := InventoryData{VMs: []Record{}}
 	data, err := os.ReadFile(path)
 	if err == nil {
-		var inventory inventoryFile
 		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
 			err = json.Unmarshal(data, &inventory)
 		} else {
@@ -184,10 +219,9 @@ func OpenInventory(path, keyPath string) (*Inventory, error) {
 		if err != nil {
 			return nil, fmt.Errorf("VM 인벤토리 읽기: %w", err)
 		}
-		s.vms, s.groups = inventory.VMs, inventory.Groups
-		for _, vm := range s.vms {
-			if vm.Group != "" && vm.Group != ungrouped && !slices.Contains(s.groups, vm.Group) {
-				s.groups = append(s.groups, vm.Group)
+		for _, vm := range inventory.VMs {
+			if vm.Group != "" && vm.Group != ungrouped && !slices.Contains(inventory.Groups, vm.Group) {
+				inventory.Groups = append(inventory.Groups, vm.Group)
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -196,36 +230,83 @@ func OpenInventory(path, keyPath string) (*Inventory, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	s.secret, err = openKey(keyPath, len(s.vms) != 0)
+	return OpenSharedInventory(&fileInventory{path: path, data: inventory}, keyPath, len(inventory.VMs) == 0)
+}
+
+// OpenSharedInventory uses an external backend. createKey must be false once any password has been encrypted.
+func OpenSharedInventory(backend InventoryBackend, keyPath string, createKey bool) (*Inventory, error) {
+	secret, err := openKey(keyPath, !createKey)
 	if err != nil {
 		return nil, fmt.Errorf("SSH 비밀번호 암호화 키: %w", err)
 	}
-	return s, nil
+	return &Inventory{backend: backend, secret: secret}, nil
 }
 
-func (s *Inventory) List() []VM {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	vms := make([]VM, 0, len(s.vms))
-	for _, item := range s.vms {
+func (s *Inventory) update(change func(*InventoryData) error) error {
+	if err := s.backend.Update(change); !errors.Is(err, errUnchanged) {
+		return err
+	}
+	return nil
+}
+
+func (d InventoryData) index(id string) int {
+	return slices.IndexFunc(d.VMs, func(vm Record) bool { return vm.ID == id })
+}
+
+func (s *Inventory) List() ([]VM, error) {
+	data, err := s.backend.Read()
+	if err != nil {
+		return nil, err
+	}
+	vms := make([]VM, 0, len(data.VMs))
+	for _, item := range data.VMs {
 		vms = append(vms, item.VM)
 	}
-	return vms
+	return vms, nil
 }
 
 func (s *Inventory) SSHCredentials(id string) (VM, []byte, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	index := slices.IndexFunc(s.vms, func(vm record) bool { return vm.ID == id })
+	data, err := s.backend.Read()
+	if err != nil {
+		return VM{}, nil, err
+	}
+	index := data.index(id)
 	if index < 0 {
 		return VM{}, nil, ErrNotFound
 	}
-	item := s.vms[index]
+	item := data.VMs[index]
 	password, err := s.decryptPassword(item)
 	return item.VM, password, err
 }
 
-func (s *Inventory) decryptPassword(item record) ([]byte, error) {
+// ImportFrom copies another inventory into this empty one, encrypting its passwords with this inventory's key.
+func (s *Inventory) ImportFrom(source *Inventory) error {
+	from, err := source.backend.Read()
+	if err != nil {
+		return err
+	}
+	return s.update(func(data *InventoryData) error {
+		if len(data.VMs) != 0 || len(data.Groups) != 0 {
+			return errors.New("이미 등록된 VM 또는 그룹이 있어 가져올 수 없습니다")
+		}
+		for _, item := range from.VMs {
+			password, err := source.decryptPassword(item)
+			if err != nil {
+				return fmt.Errorf("%s: %w", item.Alias, err)
+			}
+			item.EncryptedPassword, err = s.encryptPassword(item, password)
+			clear(password)
+			if err != nil {
+				return err
+			}
+			data.VMs = append(data.VMs, item)
+		}
+		data.Groups = from.Groups
+		return nil
+	})
+}
+
+func (s *Inventory) decryptPassword(item Record) ([]byte, error) {
 	size := s.secret.NonceSize()
 	if len(item.EncryptedPassword) < size {
 		return nil, errors.New("저장된 SSH 비밀번호가 올바르지 않습니다")
@@ -238,7 +319,7 @@ func (s *Inventory) decryptPassword(item record) ([]byte, error) {
 	return password, nil
 }
 
-func (s *Inventory) encryptPassword(item record, password []byte) ([]byte, error) {
+func (s *Inventory) encryptPassword(item Record, password []byte) ([]byte, error) {
 	nonce := make([]byte, s.secret.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -254,51 +335,53 @@ func (s *Inventory) VerifyAlternateHostKey(target VM, key ssh.PublicKey) error {
 	return s.verifyKey(target, key, true)
 }
 func (s *Inventory) verifyKey(target VM, key ssh.PublicKey, alternate bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	index := slices.IndexFunc(s.vms, func(vm record) bool { return vm.ID == target.ID })
-	if index < 0 {
-		return ErrNotFound
-	}
-	item := s.vms[index]
-	if item.Address != target.Address || item.Port != target.Port || item.Username != target.Username {
-		return errors.New("SSH 접속 정보가 변경되었습니다. 다시 연결하세요")
-	}
-	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-	if alternate && (item.HostKey == "" || item.VPNAddress != target.VPNAddress) {
-		return errors.New("기본 주소로 먼저 연결하여 서버 키를 확인하세요")
-	}
-	if item.HostKey != "" {
-		if item.HostKey != hostKey {
-			return ErrHostKeyChanged
+	return s.update(func(data *InventoryData) error {
+		index := data.index(target.ID)
+		if index < 0 {
+			return ErrNotFound
 		}
-		return nil
-	}
-	password, err := s.decryptPassword(item)
+		item := data.VMs[index]
+		if item.Address != target.Address || item.Port != target.Port || item.Username != target.Username {
+			return errors.New("SSH 접속 정보가 변경되었습니다. 다시 연결하세요")
+		}
+		hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+		if alternate && (item.HostKey == "" || item.VPNAddress != target.VPNAddress) {
+			return errors.New("기본 주소로 먼저 연결하여 서버 키를 확인하세요")
+		}
+		if item.HostKey != "" {
+			if item.HostKey != hostKey {
+				return ErrHostKeyChanged
+			}
+			return errUnchanged
+		}
+		return s.setHostKey(&data.VMs[index], hostKey)
+	})
+}
+
+// ResetHostKey forgets a VM's SSH server key so the next connection records the new one.
+func (s *Inventory) ResetHostKey(id string) error {
+	return s.update(func(data *InventoryData) error {
+		index := data.index(id)
+		if index < 0 {
+			return ErrNotFound
+		}
+		if data.VMs[index].HostKey == "" {
+			return errUnchanged
+		}
+		return s.setHostKey(&data.VMs[index], "")
+	})
+}
+
+// setHostKey re-encrypts the password because the host key is part of its authenticated context.
+func (s *Inventory) setHostKey(item *Record, hostKey string) error {
+	password, err := s.decryptPassword(*item)
 	if err != nil {
 		return err
 	}
 	defer clear(password)
 	item.HostKey = hostKey
-	item.EncryptedPassword, err = s.encryptPassword(item, password)
-	if err != nil {
-		return err
-	}
-	next := slices.Clone(s.vms)
-	next[index] = item
-	return s.save(next, s.groups)
-}
-
-func (s *Inventory) save(next []record, groups []string) error {
-	data, err := json.MarshalIndent(inventoryFile{VMs: next, Groups: groups}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := WriteAtomic(s.path, append(data, '\n'), 0600); err != nil {
-		return fmt.Errorf("VM 인벤토리 저장: %w", err)
-	}
-	s.vms, s.groups = next, groups
-	return nil
+	item.EncryptedPassword, err = s.encryptPassword(*item, password)
+	return err
 }
 
 func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
@@ -306,63 +389,66 @@ func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
 	if err != nil {
 		return vm, &ValidationError{err}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	index := slices.IndexFunc(s.vms, func(existing record) bool { return existing.ID == id })
-	if id != "" && index < 0 {
-		return vm, ErrNotFound
-	}
-	if slices.ContainsFunc(s.vms, func(existing record) bool { return existing.Alias == vm.Alias && existing.ID != id }) {
-		return vm, ErrConflict
-	}
-	next := slices.Clone(s.vms)
-	vm.ID = id
-	if index < 0 {
-		vm.ID, err = RandomToken(16)
-		if err != nil {
-			return vm, err
-		}
-	}
-	item := record{VM: vm}
-	if index >= 0 && next[index].Address == vm.Address && next[index].Port == vm.Port {
-		item.HostKey = next[index].HostKey
-	}
-	switch {
-	case len(password) > 1024:
+	if len(password) > 1024 {
 		return vm, &ValidationError{errors.New("SSH 비밀번호는 1024바이트 이내로 입력하세요")}
-	case len(password) != 0:
-		item.EncryptedPassword, err = s.encryptPassword(item, password)
-		if err != nil {
-			return vm, err
+	}
+	vm.ID = id
+	err = s.update(func(data *InventoryData) error {
+		index := data.index(id)
+		if id != "" && index < 0 {
+			return ErrNotFound
 		}
-	case index < 0 || next[index].Address != vm.Address || next[index].Port != vm.Port || next[index].Username != vm.Username:
-		return vm, &ValidationError{errors.New("새 VM을 등록하거나 SSH 접속 정보를 변경할 때는 SSH 비밀번호를 입력하세요")}
-	default:
-		item.EncryptedPassword = next[index].EncryptedPassword
-	}
-	if index < 0 {
-		next = append(next, item)
-	} else {
-		next[index] = item
-	}
-	groups := s.groups
-	if vm.Group != ungrouped && !slices.Contains(groups, vm.Group) {
-		groups = append(slices.Clone(groups), vm.Group)
-	}
-	return vm, s.save(next, groups)
+		if slices.ContainsFunc(data.VMs, func(existing Record) bool { return existing.Alias == vm.Alias && existing.ID != id }) {
+			return ErrConflict
+		}
+		if index < 0 {
+			token, err := RandomToken(16)
+			if err != nil {
+				return err
+			}
+			vm.ID = token
+		}
+		item := Record{VM: vm}
+		if index >= 0 && data.VMs[index].Address == vm.Address && data.VMs[index].Port == vm.Port {
+			item.HostKey = data.VMs[index].HostKey
+		}
+		switch {
+		case len(password) != 0:
+			encrypted, err := s.encryptPassword(item, password)
+			if err != nil {
+				return err
+			}
+			item.EncryptedPassword = encrypted
+		case index < 0 || data.VMs[index].Address != vm.Address || data.VMs[index].Port != vm.Port || data.VMs[index].Username != vm.Username:
+			return &ValidationError{errors.New("새 VM을 등록하거나 SSH 접속 정보를 변경할 때는 SSH 비밀번호를 입력하세요")}
+		default:
+			item.EncryptedPassword = data.VMs[index].EncryptedPassword
+		}
+		if index < 0 {
+			data.VMs = append(data.VMs, item)
+		} else {
+			data.VMs[index] = item
+		}
+		if vm.Group != ungrouped && !slices.Contains(data.Groups, vm.Group) {
+			data.Groups = append(data.Groups, vm.Group)
+		}
+		return nil
+	})
+	return vm, err
 }
 
 func (s *Inventory) Delete(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	index := slices.IndexFunc(s.vms, func(vm record) bool { return vm.ID == id })
-	if index < 0 {
-		return ErrNotFound
-	}
-	return s.save(slices.Delete(slices.Clone(s.vms), index, index+1), s.groups)
+	return s.update(func(data *InventoryData) error {
+		index := data.index(id)
+		if index < 0 {
+			return ErrNotFound
+		}
+		data.VMs = slices.Delete(data.VMs, index, index+1)
+		return nil
+	})
 }
 
-func (v record) keyContext() []byte {
+func (v Record) keyContext() []byte {
 	return []byte(strings.Join([]string{v.ID, v.Address, strconv.Itoa(v.Port), v.Username, v.HostKey}, "\x00"))
 }
 

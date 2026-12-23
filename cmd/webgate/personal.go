@@ -11,18 +11,39 @@ func personalAlias(user, id string) string {
 	sum := sha256.Sum256([]byte(user + "\x00" + id))
 	return fmt.Sprintf("p-%x", sum[:24])
 }
-func (a *app) personalID(user, id string) string {
+func (a *app) personalID(user, id string) (string, error) {
 	if a.personal == nil {
-		return ""
+		return "", nil
 	}
 	alias := personalAlias(user, id)
-	for _, vm := range a.personal.List() {
+	vms, err := a.personal.List()
+	for _, vm := range vms {
 		if vm.Alias == alias {
-			return vm.ID
+			return vm.ID, nil
 		}
 	}
-	return ""
+	return "", err
 }
+
+func (a *app) deletePersonal(user string) error {
+	vms, err := a.store.List()
+	if err != nil {
+		return err
+	}
+	a.personalMu.Lock()
+	defer a.personalMu.Unlock()
+	for _, vm := range vms {
+		key, err := a.personalID(user, vm.ID)
+		if err == nil && key != "" {
+			err = a.personal.Delete(key)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
 	s := requestPrincipal(r)
 	id := r.PathValue("id")
@@ -32,7 +53,11 @@ func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
 	}
 	a.personalMu.Lock()
 	defer a.personalMu.Unlock()
-	key := a.personalID(s.user, id)
+	key, err := a.personalID(s.user, id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if r.Method == "DELETE" {
 		if key != "" {
 			if err := a.personal.Delete(key); err != nil {

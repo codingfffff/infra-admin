@@ -44,7 +44,12 @@ func TestImportedVMDoesNotAddManagedHostsMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	document, err := OpenHostsDocuments(filepath.Join(dir, "hosts.json"), store)
-	if err != nil || len(document.Entries()) != 0 || len(store.List()) != 1 {
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, entriesErr := document.Entries()
+	vms, err := store.List()
+	if err != nil || entriesErr != nil || len(entries) != 0 || len(vms) != 1 {
 		t.Fatalf("import must keep the VM without managing its original hosts entry: %v", err)
 	}
 }

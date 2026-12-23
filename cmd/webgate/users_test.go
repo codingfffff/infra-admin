@@ -128,7 +128,7 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user, ok := persisted.find("tester"); !ok || len(user.VMIDs) != 1 || user.VMIDs[0] != first.ID || user.Hash == userPassword {
+	if user, ok, _ := persisted.find("tester"); !ok || len(user.VMIDs) != 1 || user.VMIDs[0] != first.ID || user.Hash == userPassword {
 		t.Fatal("user or VM permissions were not saved correctly")
 	}
 	target := "ws" + strings.TrimPrefix(web.URL, "http") + "/api/cli/vms/" + first.ID + "/terminal"

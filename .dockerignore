@@ -9,6 +9,8 @@
 !cmd/webgate/**
 !internal/
 !internal/**
+!deploy/
+!deploy/**
 
 # These stay excluded even if they appear alongside source files.
 **/.env*

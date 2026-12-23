@@ -101,6 +101,8 @@ macOS의 `/etc/hosts`를 동기화하려면 쓰기 권한과 동기화 설정이
 
 ## Docker로 실행
 
+web, was, gateway, PostgreSQL, Redis로 나누어 실행하려면 [Docker Compose 안내](WEB.md#docker-compose로-실행)를 따릅니다. 아래는 컨테이너 하나로 실행하는 방법입니다.
+
 Windows와 Mac에서는 Linux 컨테이너 모드의 Docker Desktop을 실행합니다. 코드를 복제한 `sshm-web` 폴더에서 이미지를 빌드합니다. Go와 웹 터미널 의존성은 이미지 빌드 과정에서 설치됩니다.
 
 ```sh

@@ -54,7 +54,12 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 	}
 	defer clear(password)
 	original := vm
-	if key := a.personalID(session.user, vm.ID); key != "" {
+	key, err := a.personalID(session.user, vm.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if key != "" {
 		private, pw, e := a.personal.SSHCredentials(key)
 		if e != nil {
 			writeStoreError(w, e)
@@ -111,6 +116,9 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 	}
 	status := "종료"
 	defer func() { a.activity.update(id, status, true) }()
+	if a.cluster != nil {
+		defer a.cluster.watch(id, liveShell{session: session, vmID: vm.ID, cancel: cancel})()
+	}
 	if !a.mayConnect(session, vm.ID) {
 		status = "권한 회수"
 		return
@@ -156,7 +164,7 @@ func (a *app) terminalContext(session loginSession, token string, interactiveCLI
 		return context.WithDeadline(session.ctx, deadline)
 	}
 	ctx, cancel := context.WithCancel(session.ctx)
-	if session.expires.IsZero() { // Local OS credential
+	if session.expires.IsZero() || a.cluster != nil { // Local OS credential, or a shell closed by sweepShells
 		return ctx, cancel
 	}
 	a.mu.Lock()

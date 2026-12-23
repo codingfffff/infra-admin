@@ -4,7 +4,7 @@ const checkAdvice = {
   timeout:'웹 서버에서 VM으로 가는 네트워크 경로와 방화벽을 확인하세요.',
   refused:'VM의 SSH 서비스가 실행 중인지, 등록한 포트에서 수신 중인지 확인하세요.',
   auth_failed:'등록된 기본 SSH 계정과 비밀번호를 확인하세요.',
-  key_changed:'서버 담당자에게 SSH 호스트 키가 바뀌었는지 확인하세요.',
+  key_changed:'서버 담당자에게 SSH 호스트 키가 바뀌었는지 확인하세요. 정상적인 변경이면 관리자가 상세 화면에서 서버 키를 초기화할 수 있습니다.',
   error:'등록 주소와 SSH 서비스 상태를 확인하세요.'
 };
 let activityEvents = [];
@@ -499,6 +499,24 @@ byId('grants-form').addEventListener('submit', async event => {
   }
 });
 
+byId('delete-user').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const username = userSelect.value;
+  if (!window.confirm(username + ' 계정을 삭제할까요? 접속 권한과 개인 SSH 계정도 삭제되고 열린 세션이 종료됩니다.')) return;
+  button.disabled = true;
+  showMessage('users-error', '');
+  showMessage('users-message', '');
+  try {
+    await api('admin/users/' + encodeURIComponent(username), { method: 'DELETE' });
+    await loadUsers();
+    showMessage('users-message', username + ' 계정을 삭제했습니다.');
+  } catch (error) {
+    handleError('users-error', error);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function hostsDirty() {
   return state.document && hostsText.value !== state.document.text;
 }
@@ -871,6 +889,7 @@ function showDetail(vm){
  const network=byId('detail-network');network.replaceChildren(new Option('기본 네트워크',''));
  if(vm.vpnAddress)network.add(new Option('VPN','vpn'));
  byId('detail-connect').onclick=()=>{byId('detail-dialog').close();openTerminal(vm,network.value)};
+ byId('host-key-section').hidden=state.role!=='admin';
  byId('detail-dialog').showModal();
 }
 byId('detail-dialog').onclose=()=>byId('private-form').reset();
@@ -882,3 +901,9 @@ async function changePrivate(remove){
 }
 byId('private-form').onsubmit=e=>{e.preventDefault();changePrivate(false)};
 byId('private-remove').onclick=()=>changePrivate(true);
+byId('reset-host-key').onclick=async()=>{
+ const vm=state.vms.find(item=>item.id===byId('private-form').dataset.vm);
+ if(!vm || !confirm(vm.alias+'의 저장된 SSH 서버 키를 초기화할까요? 키가 바뀐 이유를 확인한 경우에만 진행하세요.'))return;
+ try{await api('vms/'+vm.id+'/host-key',{method:'DELETE'});byId('private-message').textContent='서버 키를 초기화했습니다. 다음 연결에서 새 키를 기억합니다.';await updateChecks();
+ }catch(e){handleError('private-message',e)}
+};

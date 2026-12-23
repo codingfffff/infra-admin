@@ -22,7 +22,7 @@ import (
 
 func TestCLIShellSurvivesExpiryButHonorsRevocation(t *testing.T) {
 	a := &app{sessions: make(map[string]loginSession)}
-	token, ok := a.startSession(httptest.NewRecorder(), true, "tester")
+	token, ok := a.issueSession(httptest.NewRecorder(), true, "tester", "", 0)
 	if !ok {
 		t.Fatal("login failed")
 	}
@@ -38,7 +38,7 @@ func TestCLIShellSurvivesExpiryButHonorsRevocation(t *testing.T) {
 	if _, ok := a.findSession(token, true); ok {
 		t.Fatal("expired credential accepted")
 	}
-	a.startSession(httptest.NewRecorder(), true, "another-user")
+	a.issueSession(httptest.NewRecorder(), true, "another-user", "", 0)
 	if ctx.Err() != nil {
 		t.Fatal("active shell closed on expiry")
 	}
@@ -50,12 +50,12 @@ func TestCLIShellSurvivesExpiryButHonorsRevocation(t *testing.T) {
 
 func TestCLIReloginKeepsSiblingShells(t *testing.T) {
 	a := &app{sessions: make(map[string]loginSession)}
-	token, _ := a.startSession(httptest.NewRecorder(), true, "tester")
+	token, _ := a.issueSession(httptest.NewRecorder(), true, "tester", "", 0)
 	session := a.sessions[token]
 	_, first := a.terminalContext(session, token, true)
 	second, closeSecond := a.terminalContext(session, token, true)
 	defer closeSecond()
-	next, ok := a.issueSession(httptest.NewRecorder(), true, "tester", token)
+	next, ok := a.issueSession(httptest.NewRecorder(), true, "tester", token, 0)
 	if !ok || next == token {
 		t.Fatal("credential rotation failed")
 	}
