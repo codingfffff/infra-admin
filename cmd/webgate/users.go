@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -314,6 +315,7 @@ func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		a.record(requestPrincipal(r).user, "접속 권한 변경", fmt.Sprintf("%s (VM %d개)", name, len(ids)))
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -339,5 +341,6 @@ func (a *app) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	a.record(requestPrincipal(r).user, "계정 삭제", name)
 	w.WriteHeader(http.StatusNoContent)
 }

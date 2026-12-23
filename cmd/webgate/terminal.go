@@ -70,7 +70,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 			writeError(w, 409, "VM 주소 변경 후 개인 계정을 다시 등록하세요")
 			return
 		}
-		vm.Username = private.Username
+		vm.Username, vm.Auth = private.Username, private.Auth
 		password = pw
 	}
 	if r.URL.Query().Get("network") == "vpn" {
@@ -147,7 +147,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 	if err != nil && ctx.Err() == nil {
 		status = "연결 실패"
 		log.Printf("SSH 연결 실패: %s (%T)", vm.Alias, err)
-		message := "SSH 연결에 실패했습니다. 주소와 SSH 계정·비밀번호를 확인하세요."
+		message := "SSH 연결에 실패했습니다. 주소와 SSH 계정, 비밀번호 또는 키를 확인하세요."
 		if errors.Is(err, infra.ErrHostKeyChanged) {
 			message = infra.ErrHostKeyChanged.Error()
 		}
@@ -218,6 +218,14 @@ func (a *app) hostKeyCallback(vm infra.VM) ssh.HostKeyCallback {
 }
 
 func openSSH(ctx context.Context, vm infra.VM, password []byte, verifyHostKey ssh.HostKeyCallback) (*ssh.Client, net.Conn, error) {
+	auth := ssh.Password(string(password))
+	if vm.Auth == infra.AuthKey {
+		signer, err := ssh.ParsePrivateKey(password)
+		if err != nil {
+			return nil, nil, errors.New("저장된 SSH 키를 읽을 수 없습니다")
+		}
+		auth = ssh.PublicKeys(signer)
+	}
 	address := net.JoinHostPort(vm.Address, strconv.Itoa(vm.Port))
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
@@ -231,7 +239,7 @@ func openSSH(ctx context.Context, vm infra.VM, password []byte, verifyHostKey ss
 		return nil, nil, err
 	}
 	secure, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
-		User: vm.Username, Auth: []ssh.AuthMethod{ssh.Password(string(password))}, HostKeyCallback: verifyHostKey,
+		User: vm.Username, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: verifyHostKey,
 	})
 	clear(password)
 	if err != nil {

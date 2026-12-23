@@ -363,6 +363,7 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	a.record(name, "비밀번호 변경", "본인 계정")
 	err := a.revokeUserSessions(name)
 	var epoch int64
 	if err == nil {

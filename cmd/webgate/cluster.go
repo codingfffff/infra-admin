@@ -114,14 +114,14 @@ type sharedInventory struct {
 func (s sharedInventory) load(ctx context.Context, q querier) (infra.InventoryData, error) {
 	var data infra.InventoryData
 	rows, err := q.Query(ctx, `SELECT id, alias, address, port, username, group_name, workspace, owner, notes, vpn_address,
-		hosts_ip, skip_hosts, tags, host_key, encrypted_password FROM vms WHERE scope = $1 ORDER BY position`, s.scope)
+		hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth FROM vms WHERE scope = $1 ORDER BY position`, s.scope)
 	if err != nil {
 		return data, err
 	}
 	data.VMs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (infra.Record, error) {
 		var r infra.Record
 		err := row.Scan(&r.ID, &r.Alias, &r.Address, &r.Port, &r.Username, &r.Group, &r.Workspace, &r.Owner, &r.Notes, &r.VPNAddress,
-			&r.HostsIP, &r.SkipHosts, &r.Tags, &r.HostKey, &r.EncryptedPassword)
+			&r.HostsIP, &r.SkipHosts, &r.Tags, &r.HostKey, &r.EncryptedPassword, &r.Auth)
 		return r, err
 	})
 	if err != nil {
@@ -169,14 +169,14 @@ func (s sharedInventory) Update(change func(*infra.InventoryData) error) error {
 				r.Tags = []string{}
 			}
 			batch.Queue(`INSERT INTO vms (id, scope, alias, address, port, username, group_name, workspace, owner, notes, vpn_address,
-				hosts_ip, skip_hosts, tags, host_key, encrypted_password)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+				hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 				ON CONFLICT (id) DO UPDATE SET alias = excluded.alias, address = excluded.address, port = excluded.port,
 				username = excluded.username, group_name = excluded.group_name, workspace = excluded.workspace, owner = excluded.owner,
 				notes = excluded.notes, vpn_address = excluded.vpn_address, hosts_ip = excluded.hosts_ip, skip_hosts = excluded.skip_hosts,
-				tags = excluded.tags, host_key = excluded.host_key, encrypted_password = excluded.encrypted_password`,
+				tags = excluded.tags, host_key = excluded.host_key, encrypted_password = excluded.encrypted_password, auth = excluded.auth`,
 				r.ID, s.scope, r.Alias, r.Address, r.Port, r.Username, r.Group, r.Workspace, r.Owner, r.Notes, r.VPNAddress,
-				r.HostsIP, r.SkipHosts, r.Tags, r.HostKey, r.EncryptedPassword)
+				r.HostsIP, r.SkipHosts, r.Tags, r.HostKey, r.EncryptedPassword, r.Auth)
 		}
 		if !slices.Equal(before.Groups, after.Groups) {
 			batch.Queue("DELETE FROM vm_groups WHERE scope = $1", s.scope)
@@ -362,4 +362,21 @@ func (c *cluster) endConnection(id string) (bool, error) {
 		return false, err
 	}
 	return true, c.redis.Set(ctx, "infra:kill:"+id, 1, 24*time.Hour).Err()
+}
+
+func (c *cluster) insertAudit(e auditEntry) error {
+	ctx, cancel := storageContext()
+	defer cancel()
+	_, err := c.db.Exec(ctx, "INSERT INTO audit (at, actor, action, target) VALUES ($1, $2, $3, $4)", e.At, e.Actor, e.Action, e.Target)
+	return err
+}
+
+func (c *cluster) audits() ([]auditEntry, error) {
+	ctx, cancel := storageContext()
+	defer cancel()
+	rows, err := c.db.Query(ctx, "SELECT at, actor, action, target FROM audit ORDER BY id DESC LIMIT 1000")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[auditEntry])
 }

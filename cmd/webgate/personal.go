@@ -68,9 +68,19 @@ func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	var input struct{ Username, Password string }
-	if err := readJSON(w, r, &input); err != nil || input.Password == "" {
-		writeError(w, 400, "SSH 계정과 비밀번호를 입력하세요")
+	var input struct{ Username, Password, Auth, SSHKey, SSHPassphrase string }
+	if err := readJSON(w, r, &input); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	secret, err := sshSecret(input.Auth, input.Password, input.SSHKey, input.SSHPassphrase)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	defer clear(secret)
+	if len(secret) == 0 {
+		writeError(w, 400, "SSH 계정과 비밀번호 또는 키를 입력하세요")
 		return
 	}
 	vm, pw, err := a.store.SSHCredentials(id)
@@ -79,7 +89,7 @@ func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	_, err = a.personal.Put(key, infra.VM{Alias: personalAlias(s.user, id), Address: vm.Address, Port: vm.Port, Username: input.Username, SkipHosts: true}, []byte(input.Password))
+	_, err = a.personal.Put(key, infra.VM{Alias: personalAlias(s.user, id), Address: vm.Address, Port: vm.Port, Username: input.Username, Auth: input.Auth, SkipHosts: true}, secret)
 	if err != nil {
 		writeStoreError(w, err)
 		return

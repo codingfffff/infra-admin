@@ -2,6 +2,7 @@ package testssh
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
@@ -30,15 +31,31 @@ func Key(t *testing.T) (ssh.Signer, ed25519.PrivateKey) {
 
 func StartPassword(t *testing.T, username, password string) (ssh.PublicKey, string, int) {
 	t.Helper()
-	host, _ := Key(t)
-	config := &ssh.ServerConfig{
+	return start(t, &ssh.ServerConfig{
 		PasswordCallback: func(meta ssh.ConnMetadata, supplied []byte) (*ssh.Permissions, error) {
 			if meta.User() != username || subtle.ConstantTimeCompare([]byte(password), supplied) != 1 {
 				return nil, errors.New("unauthorized")
 			}
 			return nil, nil
 		},
-	}
+	})
+}
+
+func StartKey(t *testing.T, username string, allowed ssh.PublicKey) (ssh.PublicKey, string, int) {
+	t.Helper()
+	return start(t, &ssh.ServerConfig{
+		PublicKeyCallback: func(meta ssh.ConnMetadata, offered ssh.PublicKey) (*ssh.Permissions, error) {
+			if meta.User() != username || !bytes.Equal(offered.Marshal(), allowed.Marshal()) {
+				return nil, errors.New("unauthorized")
+			}
+			return nil, nil
+		},
+	})
+}
+
+func start(t *testing.T, config *ssh.ServerConfig) (ssh.PublicKey, string, int) {
+	t.Helper()
+	host, _ := Key(t)
 	config.AddHostKey(host)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS vms (
   UNIQUE (scope, alias)
 );
 
+ALTER TABLE vms ADD COLUMN IF NOT EXISTS auth text NOT NULL DEFAULT '';
+
 CREATE TABLE IF NOT EXISTS vm_groups (
   scope    text NOT NULL,
   name     text NOT NULL,
@@ -63,3 +65,11 @@ CREATE TABLE IF NOT EXISTS connections (
   seen     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS connections_started ON connections (started DESC);
+
+CREATE TABLE IF NOT EXISTS audit (
+  id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  at     timestamptz NOT NULL,
+  actor  text NOT NULL,
+  action text NOT NULL,
+  target text NOT NULL
+);

@@ -67,6 +67,11 @@ func (a *app) updateHostsDocument(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeStoreError(w, err)
 	default:
+		actor := ""
+		if _, _, browser := a.session(r); !browser {
+			actor = "hosts 동기화"
+		}
+		a.record(actor, "hosts 수정", "관리 블록")
 		writeJSON(w, http.StatusOK, doc)
 	}
 }

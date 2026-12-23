@@ -42,6 +42,7 @@ type app struct {
 	cluster         *cluster // nil when running alone on local files
 	role            string
 	activity        activityLog
+	audit           auditLog
 	personal        *infra.Inventory
 	personalMu      sync.Mutex
 	store           *infra.Inventory
@@ -319,15 +320,18 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/vms/{id}", a.requireAdmin(a.saveVM))
 	mux.HandleFunc("DELETE /api/vms/{id}", a.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
+		alias := a.vmAlias(id)
 		if err := a.store.Delete(id); err != nil {
 			writeStoreError(w, err)
 			return
 		}
 		a.closeUnavailable(id, true)
 		a.checks.invalidate(id)
+		a.record(requestPrincipal(r).user, "VM 삭제", alias)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("GET /api/activity", a.requireWebAdmin(a.listActivity))
+	mux.HandleFunc("GET /api/audit", a.requireWebAdmin(a.listAudit))
 	mux.HandleFunc("DELETE /api/activity/{id}", a.requireWebAdmin(a.endActivity))
 	mux.HandleFunc("PUT /api/vms/{id}/personal", a.requireUser(a.savePersonal))
 	mux.HandleFunc("DELETE /api/vms/{id}/personal", a.requireUser(a.savePersonal))
@@ -573,13 +577,19 @@ func (a *app) hosts(w http.ResponseWriter, r *http.Request) {
 func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		infra.VM
-		SSHPassword string `json:"sshPassword"`
+		SSHPassword   string `json:"sshPassword"`
+		SSHKey        string `json:"sshKey"`
+		SSHPassphrase string `json:"sshPassphrase"`
 	}
 	if err := readJSON(w, r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	password := []byte(input.SSHPassword)
+	password, err := sshSecret(input.Auth, input.SSHPassword, input.SSHKey, input.SSHPassphrase)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	defer clear(password)
 	vm, err := a.store.Put(r.PathValue("id"), input.VM, password)
 	if err != nil {
@@ -588,11 +598,23 @@ func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 	}
 	a.closeUnavailable(vm.ID, false)
 	a.checks.invalidate(vm.ID)
-	status := http.StatusOK
+	status, action := http.StatusOK, "VM 수정"
 	if r.Method == http.MethodPost {
-		status = http.StatusCreated
+		status, action = http.StatusCreated, "VM 등록"
 	}
+	a.record(requestPrincipal(r).user, action, vm.Alias)
 	writeJSON(w, status, vm)
+}
+
+// sshSecret returns the password or prepared key to store, or nothing when the saved one stays.
+func sshSecret(auth, password, key, passphrase string) ([]byte, error) {
+	if auth != infra.AuthKey {
+		return []byte(password), nil
+	}
+	if key == "" {
+		return nil, nil
+	}
+	return infra.PrepareKey([]byte(key), []byte(passphrase))
 }
 
 // resetHostKey accepts a reinstalled VM's new SSH server key on its next connection.
@@ -603,6 +625,7 @@ func (a *app) resetHostKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.checks.invalidate(id)
+	a.record(requestPrincipal(r).user, "SSH 서버 키 초기화", a.vmAlias(id))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -621,10 +644,11 @@ func (a *app) saveGroup(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	status := http.StatusOK
+	status, action, target := http.StatusOK, "그룹 이름 변경", input.Previous+" → "+name
 	if r.Method == http.MethodPost {
-		status = http.StatusCreated
+		status, action, target = http.StatusCreated, "그룹 생성", name
 	}
+	a.record(requestPrincipal(r).user, action, target)
 	writeJSON(w, status, map[string]string{"name": name})
 }
 
@@ -638,6 +662,7 @@ func (a *app) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	a.record(requestPrincipal(r).user, "그룹 삭제", input.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
 

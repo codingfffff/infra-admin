@@ -5,8 +5,10 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -33,6 +35,7 @@ type VM struct {
 	Address    string   `json:"address"`
 	Port       int      `json:"port"`
 	Username   string   `json:"username"`
+	Auth       string   `json:"auth,omitempty"` // empty for a password, or AuthKey
 	Group      string   `json:"group"`
 	Tags       []string `json:"tags"`
 	HostsIP    string   `json:"hostsIp"`
@@ -56,6 +59,34 @@ var (
 )
 
 const ungrouped = "미분류"
+
+// AuthKey marks a VM whose stored secret is an SSH private key instead of a password.
+const AuthKey = "key"
+
+// PrepareKey checks a private key and removes its passphrase, since the inventory encrypts what it stores.
+func PrepareKey(key, passphrase []byte) ([]byte, error) {
+	var raw any
+	var err error
+	if len(passphrase) == 0 {
+		raw, err = ssh.ParseRawPrivateKey(key)
+	} else {
+		raw, err = ssh.ParseRawPrivateKeyWithPassphrase(key, passphrase)
+	}
+	var locked *ssh.PassphraseMissingError
+	switch {
+	case errors.As(err, &locked):
+		return nil, &ValidationError{errors.New("암호가 걸린 키입니다. 키 암호를 입력하세요")}
+	case errors.Is(err, x509.IncorrectPasswordError):
+		return nil, &ValidationError{errors.New("키 암호가 올바르지 않습니다")}
+	case err != nil:
+		return nil, &ValidationError{errors.New("SSH 개인 키 형식을 확인하세요. 공개 키(.pub)나 PuTTY 키(.ppk)는 사용할 수 없습니다")}
+	}
+	block, err := ssh.MarshalPrivateKey(raw, "")
+	if err != nil {
+		return nil, &ValidationError{errors.New("지원하지 않는 SSH 키 종류입니다")}
+	}
+	return pem.EncodeToMemory(block), nil
+}
 
 func validLabel(value string) bool {
 	return value != "" && utf8.RuneCountInString(value) <= 48 &&
@@ -95,6 +126,9 @@ func (v VM) Validate() (VM, error) {
 	}
 	if !sshUser.MatchString(v.Username) || v.Port < 1 || v.Port > 65535 {
 		return v, errors.New("SSH 계정과 포트(1~65535)를 확인하세요")
+	}
+	if v.Auth != "" && v.Auth != AuthKey {
+		return v, errors.New("SSH 인증 방식을 확인하세요")
 	}
 	if v.HostsIP != "" && net.ParseIP(v.HostsIP) == nil {
 		return v, errors.New("hosts용 IP 주소를 확인하세요")
@@ -389,8 +423,13 @@ func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
 	if err != nil {
 		return vm, &ValidationError{err}
 	}
-	if len(password) > 1024 {
+	if vm.Auth == "" && len(password) > 1024 {
 		return vm, &ValidationError{errors.New("SSH 비밀번호는 1024바이트 이내로 입력하세요")}
+	}
+	if vm.Auth == AuthKey && len(password) != 0 {
+		if _, err := ssh.ParsePrivateKey(password); err != nil {
+			return vm, &ValidationError{errors.New("SSH 개인 키 형식을 확인하세요")}
+		}
 	}
 	vm.ID = id
 	err = s.update(func(data *InventoryData) error {
@@ -419,8 +458,8 @@ func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
 				return err
 			}
 			item.EncryptedPassword = encrypted
-		case index < 0 || data.VMs[index].Address != vm.Address || data.VMs[index].Port != vm.Port || data.VMs[index].Username != vm.Username:
-			return &ValidationError{errors.New("새 VM을 등록하거나 SSH 접속 정보를 변경할 때는 SSH 비밀번호를 입력하세요")}
+		case index < 0 || data.VMs[index].Address != vm.Address || data.VMs[index].Port != vm.Port || data.VMs[index].Username != vm.Username || data.VMs[index].Auth != vm.Auth:
+			return &ValidationError{errors.New("새 VM을 등록하거나 SSH 접속 정보를 변경할 때는 SSH 비밀번호 또는 키를 입력하세요")}
 		default:
 			item.EncryptedPassword = data.VMs[index].EncryptedPassword
 		}

@@ -3,13 +3,14 @@ const checkAdvice = {
   dns_failed:'웹 서버에서 등록한 DNS 이름을 해석할 수 있는지 확인하세요.',
   timeout:'웹 서버에서 VM으로 가는 네트워크 경로와 방화벽을 확인하세요.',
   refused:'VM의 SSH 서비스가 실행 중인지, 등록한 포트에서 수신 중인지 확인하세요.',
-  auth_failed:'등록된 기본 SSH 계정과 비밀번호를 확인하세요.',
+  auth_failed:'등록된 기본 SSH 계정과 비밀번호 또는 키를 확인하세요.',
   key_changed:'서버 담당자에게 SSH 호스트 키가 바뀌었는지 확인하세요. 정상적인 변경이면 관리자가 상세 화면에서 서버 키를 초기화할 수 있습니다.',
   error:'등록 주소와 SSH 서비스 상태를 확인하세요.'
 };
 let activityEvents = [];
+let auditEntries = [];
 const byId = id => document.getElementById(id);
-const state = { vms: [], groups: [], group: '', editId: '', terminal: null, checks: null, document: null, role: '', users: [] };
+const state = { vms: [], groups: [], group: '', editId: '', checks: null, document: null, role: '', users: [] };
 const ungrouped = '미분류';
 const loginForm = byId('login-form');
 const setupForm = byId('setup-form');
@@ -25,7 +26,6 @@ const groupDialog = byId('group-dialog');
 const groupForm = byId('group-form');
 const groupManagement = byId('group-management');
 const manageGroups = byId('manage-groups');
-const terminalDialog = byId('terminal-dialog');
 const tagFilter = byId('tag-filter');
 const search = byId('search');
 const hostsText = byId('hosts-text');
@@ -37,6 +37,22 @@ let hostsTimer;
 let hostImportRequest;
 let importEntries = [];
 let vmMutationPending = false;
+
+const themes = { '': '화면 자동', light: '밝은 화면', dark: '어두운 화면' };
+function setTheme(name) {
+  if (name) document.documentElement.dataset.theme = name;
+  else delete document.documentElement.dataset.theme;
+  byId('theme-label').textContent = themes[name];
+}
+let savedTheme = '';
+try { savedTheme = localStorage.getItem('theme') || ''; } catch { /* Storage can be blocked. */ }
+setTheme(Object.hasOwn(themes, savedTheme) ? savedTheme : '');
+byId('theme').addEventListener('click', () => {
+  const names = Object.keys(themes);
+  const next = names[(names.indexOf(document.documentElement.dataset.theme || '') + 1) % names.length];
+  setTheme(next);
+  try { localStorage.setItem('theme', next); } catch { /* The choice lasts until reload. */ }
+});
 
 for (const input of document.querySelectorAll('input[type="password"]')) {
   const row = element('div', '', 'password-input');
@@ -93,7 +109,9 @@ function showLogin(message = '') {
   if (vmDialog.open) vmDialog.close();
   if (hostImportDialog.open) hostImportDialog.close();
   if (groupDialog.open) groupDialog.close();
-  if (terminalDialog.open) terminalDialog.close();
+  for (const item of [...terminals]) closeTerminal(item);
+  auditEntries = [];
+  byId('audit-rows').replaceChildren();
   const username = loginForm.elements.username.value;
   loginForm.reset();
   loginForm.elements.username.value = username;
@@ -347,14 +365,40 @@ function render() {
   const statuses = scoped.map(vm => state.checks?.vms?.[vm.id]).filter(Boolean);
   const complete = statuses.filter(check => check.status !== 'pending');
   const passed = complete.filter(check => check.status === 'ok').length;
+  renderFleet(scoped);
   byId('metric-total').textContent=scoped.length;
   byId('metric-ok').textContent=passed;
   byId('metric-fail').textContent=complete.length-passed;
+  byId('filter-failed').classList.toggle('none', byId('metric-fail').textContent === '0');
   const run = state.checks?.running;
   byId('check-vms').disabled = !state.vms.length || checkPending === 'POST' || Boolean(run);
   byId('check-vms').textContent = run ? '확인 중…' : '전체 연결 확인';
   showMessage('check-summary', statuses.length
     ? '확인 ' + complete.length + '/' + statuses.length + ' · 접속 가능 ' + passed + ' · 실패 ' + (complete.length - passed) : '');
+}
+
+function renderFleet(vms) {
+  const racks = new Map();
+  for (const vm of vms) racks.set(vm.group, [...(racks.get(vm.group) || []), vm]);
+  const board = byId('fleet-racks');
+  const focused = board.contains(document.activeElement) ? document.activeElement.dataset.vm : '';
+  board.replaceChildren(...[...racks].map(([group, members]) => {
+    const rack = element('div', '', 'fleet-rack');
+    const units = element('div', '', 'fleet-units');
+    units.append(...members.map(vm => {
+      const status = state.checks?.vms?.[vm.id]?.status || 'unknown';
+      const unit = action('', () => showDetail(vm));
+      unit.className = 'unit ' + (Object.hasOwn(checkAdvice, status) ? 'failed' : status);
+      unit.dataset.vm = vm.id;
+      unit.title = vm.alias + ', ' + (checkLabels[status] || checkLabels.unknown);
+      unit.setAttribute('aria-label', unit.title);
+      return unit;
+    }));
+    rack.append(element('h3', group), units);
+    return rack;
+  }));
+  if (focused) board.querySelector('[data-vm="' + focused + '"]')?.focus();
+  byId('fleet').hidden = vms.length === 0;
 }
 
 function vmRow(vm) {
@@ -415,7 +459,12 @@ function showSection() {
   byId('activity-nav').setAttribute('aria-current',activity?'page':'false');
   byId('activity-page').hidden=!activity;
   if(activity) loadActivity().catch(e=>handleError('activity-error',e));
-  const vms = !hosts && !settings && !activity;
+  const audit = admin && location.hash === '#audit';
+  byId('audit-nav').hidden = !admin;
+  byId('audit-nav').setAttribute('aria-current', audit ? 'page' : 'false');
+  byId('audit-page').hidden = !audit;
+  if (audit) loadAudit().catch(error => handleError('audit-error', error));
+  const vms = !hosts && !settings && !activity && !audit;
   if (!settings && !byId('settings-page').hidden) passwordForm.reset();
   byId('hosts-page').hidden = !hosts;
   byId('settings-page').hidden = !settings;
@@ -672,10 +721,9 @@ function openEditor(vm, host) {
   if (vmMutationPending) return;
   state.editId = vm?.id || '';
   vmForm.reset();
-  vmForm.elements.sshPassword.required = !vm;
   byId('password-hint').textContent = vm
-    ? '기존 비밀번호를 유지하려면 비워 두세요. 주소, 계정 또는 포트를 바꾸면 다시 입력해야 합니다.'
-    : '저장한 SSH 비밀번호로 이 VM에 접속합니다.';
+    ? '기존 비밀번호나 키를 유지하려면 비워 두세요. 주소, 포트, 계정 또는 인증 방식을 바꾸면 다시 입력해야 합니다.'
+    : '암호화해 저장하고 이 VM에 접속할 때 사용합니다.';
   showMessage('vm-error', '');
   byId('delete-vm').hidden = !vm;
   byId('vm-title').textContent = vm ? 'VM 편집' : 'VM 등록';
@@ -695,7 +743,34 @@ function openEditor(vm, host) {
       vmForm.elements.skipHosts.checked = true;
     }
   }
+  vmForm.elements.auth.value = vm?.auth || '';
+  vmForm.dataset.auth = vm ? vm.auth || '' : 'new';
+  updateAuth(vmForm);
+  byId('vm-more').open = Boolean(vm && (vm.workspace || vm.owner || vm.notes || vm.vpnAddress || vm.hostsIp || vm.tags.length || vm.skipHosts));
   vmDialog.showModal();
+}
+
+// Shows the fields of the chosen login method and clears the others, so a hidden secret is never sent.
+function updateAuth(form) {
+  const auth = form.elements.auth.value;
+  const required = form.dataset.auth !== auth;
+  for (const field of form.querySelectorAll('[data-auth]')) {
+    field.hidden = field.dataset.auth !== auth;
+    for (const input of field.querySelectorAll('input, textarea')) {
+      if (field.hidden) input.value = '';
+      input.required = required && !field.hidden && !['sshPassphrase', ''].includes(input.name);
+    }
+  }
+}
+for (const form of [vmForm, byId('private-form')]) {
+  form.elements.auth.addEventListener('change', () => updateAuth(form));
+  form.querySelector('.key-file').addEventListener('change', async event => {
+    const [file] = event.target.files;
+    if (file && file.size <= 16384) form.elements.sshKey.value = await file.text();
+    else if (file) form.elements.sshKey.value = '';
+    event.target.setCustomValidity(file?.size > 16384 ? '16KB 이하의 개인 키 파일을 선택하세요.' : '');
+    event.target.reportValidity();
+  });
 }
 
 vmDialog.addEventListener('close', () => vmForm.reset());
@@ -727,7 +802,7 @@ async function mutateVM(route, options) {
     if (vmDialog.open && vmForm.contains(focused)) focused.focus();
   }
   if (!vmDialog.open) return;
-  vmForm.elements.sshPassword.value = '';
+  vmForm.reset();
   vmDialog.close();
   try {
     await refresh();
@@ -755,79 +830,167 @@ byId('delete-vm').addEventListener('click', () => {
   return mutateVM('vms/' + vm.id, { method: 'DELETE' });
 });
 
-function openTerminal(vm,network='') {
-  byId('terminal-title').textContent = vm.alias + ' · SSH';
-  byId('terminal-status').textContent = '연결 중…';
-  byId('terminal').replaceChildren();
-  terminalDialog.showModal();
+const dock = byId('terminal-dock');
+const terminals = [];
+let activeTerminal = null;
+
+function layoutDock() {
+  const open = terminals.length > 0;
+  const collapsed = dock.classList.contains('collapsed');
+  const large = dock.classList.contains('large');
+  dock.hidden = !open;
+  document.body.classList.toggle('dock-open', open);
+  const height = collapsed ? 'var(--dock-bar)' : large ? '100dvh' : 'min(52dvh, 560px)';
+  document.documentElement.style.setProperty('--dock-height', height);
+  byId('terminal-toggle').textContent = collapsed ? '펼치기' : '접기';
+  byId('terminal-toggle').setAttribute('aria-expanded', String(!collapsed));
+  byId('terminal-size').textContent = large ? '작게' : '크게';
+  byId('terminal-size').hidden = collapsed;
+  byId('terminal-reconnect').hidden = !activeTerminal || activeTerminal.state !== 'closed';
+  byId('terminal-status').textContent = activeTerminal?.message || '';
+}
+
+function setTerminalState(item, state, message) {
+  item.state = state;
+  item.message = message;
+  item.wrap.dataset.state = state;
+  item.terminal.options.disableStdin = state !== 'ready';
+  layoutDock();
+}
+
+function activateTerminal(item, focus = true) {
+  activeTerminal = item;
+  for (const other of terminals) {
+    const active = other === item;
+    other.panel.hidden = !active;
+    other.wrap.classList.toggle('active', active);
+    other.tab.setAttribute('aria-selected', String(active));
+    other.tab.tabIndex = active ? 0 : -1;
+  }
+  layoutDock();
+  if (item && !dock.classList.contains('collapsed')) {
+    item.resize();
+    item.wrap.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (focus) item.terminal.focus();
+  }
+}
+
+function openTerminal(vm, network = '') {
   if (!window.Terminal || !window.FitAddon) {
-    byId('terminal-status').textContent = '터미널 파일을 불러오지 못했습니다. 서버에서 npm ci를 실행하세요.';
+    showMessage('page-error', '터미널 파일을 불러오지 못했습니다. 서버에서 npm ci를 실행하세요.');
     return;
   }
+  const same = terminals.filter(item => item.vm.id === vm.id).length;
+  const name = vm.alias + (network ? ' (VPN)' : '') + (same ? ' #' + (Math.max(...terminals.filter(item => item.vm.id === vm.id).map(item => item.number)) + 1) : '');
+  const id = 'terminal-' + crypto.getRandomValues(new Uint32Array(1))[0];
+  const panel = element('div', '', 'terminal-view');
+  panel.id = id;
+  panel.setAttribute('role', 'tabpanel');
+  panel.setAttribute('aria-label', name);
+  byId('terminal-panels').append(panel);
   const terminal = new window.Terminal({
-    cursorBlink: true, scrollback: 4000, fontSize: 14, convertEol: false,
-    theme: { background: '#0c1526', foreground: '#eef4ff', cursor: '#b6c8ff' },
-    disableStdin: true,
+    cursorBlink: true, scrollback: 4000, fontSize: 14, convertEol: false, disableStdin: true,
+    theme: { background: '#12191c', foreground: '#e8f0f0', cursor: '#93b6ff' },
   });
   const fit = new window.FitAddon.FitAddon();
-  terminal.loadAddon(fit);
-  terminal.open(byId('terminal'));
-  const target = new URL('/api/vms/' + vm.id + '/terminal', window.location.href);
-  target.searchParams.set('network',network);
-  target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(target);
-  socket.binaryType = 'arraybuffer';
-  const connection = { socket, terminal, resize: null, ready: false, finished: false };
-  state.terminal = connection;
-  const updateSize = () => {
+  const item = { vm, network, panel, terminal, socket: null, state: 'connecting', message: '',
+    number: same ? Number(name.split('#').pop()) : 1 };
+  item.resize = () => {
+    if (panel.hidden || !panel.clientWidth || !panel.clientHeight) return;
     fit.fit();
-    if (connection.ready && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ cols: terminal.cols, rows: terminal.rows }));
-    }
+    if (item.state === 'ready') item.socket.send(JSON.stringify({ cols: terminal.cols, rows: terminal.rows }));
   };
   const send = bytes => {
-    if (!connection.ready || socket.readyState !== WebSocket.OPEN) return;
-    for (let offset = 0; offset < bytes.length; offset += 32768) {
-      socket.send(bytes.subarray(offset, offset + 32768));
-    }
+    if (item.state !== 'ready' || item.socket.readyState !== WebSocket.OPEN) return;
+    for (let offset = 0; offset < bytes.length; offset += 32768) item.socket.send(bytes.subarray(offset, offset + 32768));
   };
   const encoder = new TextEncoder();
   terminal.onData(data => send(encoder.encode(data)));
   terminal.onBinary(data => send(Uint8Array.from(data, char => char.charCodeAt(0))));
-  connection.resize = new ResizeObserver(updateSize);
-  connection.resize.observe(byId('terminal'));
-  terminal.focus();
+  item.wrap = element('div', '', 'dock-tab');
+  item.wrap.setAttribute('role', 'presentation');
+  item.tab = action(name, () => { dock.classList.remove('collapsed'); activateTerminal(item); });
+  item.tab.setAttribute('role', 'tab');
+  item.tab.setAttribute('aria-controls', id);
+  const close = action('×', () => closeTerminal(item));
+  close.className = 'tab-close';
+  close.setAttribute('aria-label', name + ' 터미널 닫기');
+  item.wrap.append(item.tab, close);
+  byId('terminal-tabs').append(item.wrap);
+  terminals.push(item);
+  dock.classList.remove('collapsed');
+  layoutDock();
+  terminal.loadAddon(fit);
+  terminal.open(panel);
+  item.observer = new ResizeObserver(item.resize);
+  item.observer.observe(panel);
+  activateTerminal(item);
+  connectTerminal(item);
+}
+
+function connectTerminal(item) {
+  const target = new URL('/api/vms/' + item.vm.id + '/terminal', window.location.href);
+  target.searchParams.set('network', item.network);
+  target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(target);
+  socket.binaryType = 'arraybuffer';
+  item.socket = socket;
+  setTerminalState(item, 'connecting', '연결 중…');
   socket.addEventListener('message', event => {
-    if (state.terminal !== connection) return;
+    if (item.socket !== socket) return;
     if (event.data instanceof ArrayBuffer) {
-      terminal.write(new Uint8Array(event.data));
+      item.terminal.write(new Uint8Array(event.data));
       return;
     }
     const status = JSON.parse(event.data);
-    byId('terminal-status').textContent = status.message;
-    connection.ready = status.state === 'ready';
-    connection.finished = !connection.ready;
-    terminal.options.disableStdin = !connection.ready;
-    if (connection.ready) updateSize();
+    setTerminalState(item, status.state === 'ready' ? 'ready' : 'closed', status.message);
+    if (item.state === 'ready') item.resize();
   });
   socket.addEventListener('close', () => {
-    if (state.terminal !== connection) return;
-    if (!connection.finished) {
-      byId('terminal-status').textContent = connection.ready ? '연결이 끊어졌습니다.' : '서버에 연결할 수 없습니다. 로그인과 서버 상태를 확인하세요.';
-    }
-    connection.ready = false;
-    terminal.options.disableStdin = true;
+    if (item.socket !== socket || item.state === 'closed') return;
+    setTerminalState(item, 'closed', item.state === 'ready' ? '연결이 끊어졌습니다.' : '서버에 연결할 수 없습니다. 로그인과 서버 상태를 확인하세요.');
   });
 }
 
-terminalDialog.addEventListener('cancel', event => event.preventDefault());
-terminalDialog.addEventListener('close', () => {
-  const connection = state.terminal;
-  state.terminal = null;
-  if (!connection) return;
-  connection.resize.disconnect();
-  connection.socket.close();
-  connection.terminal.dispose();
+function closeTerminal(item) {
+  const index = terminals.indexOf(item);
+  if (index < 0) return;
+  const { socket } = item;
+  item.socket = null;
+  socket.close();
+  item.observer.disconnect();
+  item.terminal.dispose();
+  item.panel.remove();
+  item.wrap.remove();
+  terminals.splice(index, 1);
+  if (!terminals.length) dock.classList.remove('large', 'collapsed');
+  if (activeTerminal === item) activateTerminal(terminals[Math.min(index, terminals.length - 1)] || null);
+  else layoutDock();
+}
+
+byId('terminal-tabs').addEventListener('keydown', event => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step || event.target.getAttribute('role') !== 'tab') return;
+  event.preventDefault();
+  const next = terminals[(terminals.indexOf(activeTerminal) + step + terminals.length) % terminals.length];
+  activateTerminal(next, false);
+  next.tab.focus();
+});
+byId('terminal-reconnect').addEventListener('click', () => {
+  activeTerminal.terminal.write('\r\n');
+  connectTerminal(activeTerminal);
+  activeTerminal.terminal.focus();
+});
+byId('terminal-toggle').addEventListener('click', () => {
+  dock.classList.toggle('collapsed');
+  activateTerminal(activeTerminal);
+});
+byId('terminal-size').addEventListener('click', () => {
+  dock.classList.toggle('large');
+  activateTerminal(activeTerminal);
+});
+window.addEventListener('beforeunload', event => {
+  if (terminals.some(item => item.state === 'ready')) event.preventDefault();
 });
 
 async function initialize() {
@@ -845,6 +1008,25 @@ initialize().catch(error => showLogin(error.status === 401 ? '' : error.message)
 
 byId('filter-failed').onclick=e=>{const button=e.currentTarget;button.setAttribute('aria-pressed',String(button.getAttribute('aria-pressed')!=='true'));render()};
 byId('space-filter').onchange=render;
+async function loadAudit() {
+  const entries = await api('audit');
+  if (byId('audit-page').hidden || byId('workspace').hidden) return;
+  auditEntries = entries;
+  byId('audit-error').textContent = '';
+  renderAudit();
+}
+function renderAudit() {
+  const query = byId('audit-search').value.trim().toLocaleLowerCase();
+  const rows = auditEntries.filter(item => [item.action, item.target, item.actor].some(value => value.toLocaleLowerCase().includes(query)));
+  byId('audit-rows').replaceChildren(...rows.map(item => {
+    const row = element('tr');
+    row.append(element('td', item.action), element('td', item.target), element('td', item.actor), element('td', new Date(item.at).toLocaleString('ko-KR')));
+    return row;
+  }));
+  byId('audit-empty').hidden = rows.length > 0;
+  byId('audit-empty').textContent = auditEntries.length ? '검색 조건에 맞는 기록이 없습니다.' : '작업 기록이 없습니다.';
+}
+byId('audit-search').oninput = renderAudit;
 async function loadActivity(){
  const events=await api('activity');
  if(byId('activity-page').hidden || byId('workspace').hidden)return;
@@ -878,14 +1060,14 @@ byId('reset-filters').onclick=()=>{
 };
 function showDetail(vm){
  const form=byId('private-form');
- form.reset();form.dataset.vm=vm.id;byId('private-message').textContent='';
+ form.reset();form.dataset.vm=vm.id;form.dataset.auth='new';updateAuth(form);byId('private-message').textContent='';
  byId('detail-title').textContent=vm.alias;
  const detail=byId('detail-values');detail.replaceChildren();
  const check=state.checks?.vms?.[vm.id];
  detail.append(element('dt','기본 연결 상태'),element('dd',checkLabels[check?.status] || checkLabels.unknown));
  if(check?.checkedAt) detail.append(element('dt','마지막 확인'),element('dd',new Date(check.checkedAt).toLocaleString('ko-KR')));
  if(checkAdvice[check?.status]) detail.append(element('dt','확인할 항목'),element('dd',checkAdvice[check.status]));
- for(const [label,value] of [['작업 공간',vm.workspace||'기본'],['그룹',vm.group],['담당자',vm.owner],['기본 접속 주소',vm.address+':'+vm.port],['VPN 주소',vm.vpnAddress],['운영 메모',vm.notes]])detail.append(element('dt',label),element('dd',value||'—'));
+ for(const [label,value] of [['작업 공간',vm.workspace||'기본'],['그룹',vm.group],['담당자',vm.owner],['기본 접속 주소',vm.address+':'+vm.port],['SSH 인증',vm.auth==='key'?'SSH 키':'비밀번호'],['VPN 주소',vm.vpnAddress],['운영 메모',vm.notes]])detail.append(element('dt',label),element('dd',value||'—'));
  const network=byId('detail-network');network.replaceChildren(new Option('기본 네트워크',''));
  if(vm.vpnAddress)network.add(new Option('VPN','vpn'));
  byId('detail-connect').onclick=()=>{byId('detail-dialog').close();openTerminal(vm,network.value)};
@@ -896,7 +1078,7 @@ byId('detail-dialog').onclose=()=>byId('private-form').reset();
 async function changePrivate(remove){
  const form=byId('private-form');
  try{await api('vms/'+form.dataset.vm+'/personal',remove?{method:'DELETE'}:{method:'PUT',body:Object.fromEntries(new FormData(form))});
- form.reset();byId('private-message').textContent=remove?'다음 접속부터 기본 계정을 사용합니다.':'다음 접속부터 내 SSH 계정을 사용합니다.';
+ form.reset();updateAuth(form);byId('private-message').textContent=remove?'다음 접속부터 기본 계정을 사용합니다.':'다음 접속부터 내 SSH 계정을 사용합니다.';
  }catch(e){handleError('private-message',e)}
 }
 byId('private-form').onsubmit=e=>{e.preventDefault();changePrivate(false)};
