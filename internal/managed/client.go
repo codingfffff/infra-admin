@@ -151,7 +151,10 @@ func (c Client) Save() error {
 	if err != nil {
 		return err
 	}
-	return infra.WriteAtomic(path, append(data, '\n'), 0600)
+	if err := infra.WriteAtomic(path, append(data, '\n'), 0600); err != nil {
+		return err
+	}
+	return dropLocalProfile(c.URL)
 }
 
 func (c Client) VMs(ctx context.Context) ([]infra.VM, error) {

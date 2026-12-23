@@ -2,7 +2,47 @@
 
 [Gu1llaum-3/sshm](https://github.com/Gu1llaum-3/sshm)의 터미널 UI에 중앙 VM 목록과 웹 터미널을 추가했습니다. 웹에서 VM을 등록하면 브라우저와 `sshm managed`에서 같은 목록을 열 수 있습니다. 관리 서버가 저장한 SSH 사용자와 비밀번호로 VM에 접속합니다.
 
-## 실행
+## Docker Compose로 실행
+
+서비스를 나누어 실행하는 구성입니다. 설정은 [compose.yaml](compose.yaml)에 있습니다.
+
+| 서비스 | 역할 |
+|---|---|
+| `web` | nginx. 화면 파일 제공, 요청 전달, 로그인 요청 제한. 외부에 공개되는 유일한 서비스입니다. |
+| `was` | 계정, 권한, VM, 그룹, hosts, 접속 이력 API |
+| `gateway` | SSH 터미널, 포트 포워딩, 연결 확인. `--scale gateway=N`으로 늘릴 수 있습니다. |
+| `db` | PostgreSQL. 계정, VM, hosts, 접속 이력을 저장합니다. |
+| `redis` | 로그인 세션, 로그인 실패 제한, 세션 종료 요청, 연결 확인 결과를 저장합니다. |
+
+`was`와 `gateway`는 같은 이미지를 `SSHM_WEB_ROLE`(`api`, `gateway`)만 다르게 실행합니다. `db`와 `redis`는 내부 네트워크에만 연결됩니다.
+
+```sh
+./scripts/compose-init.sh
+docker compose up -d --build --wait
+docker compose exec was webgate set-admin admin
+```
+
+[http://127.0.0.1:8788](http://127.0.0.1:8788)을 엽니다. 기존 서버가 8788 포트를 쓰고 있다면 먼저 종료하거나 `.env`의 `WEB_PORT`를 바꿉니다. CLI는 `infra-admin login --user admin http://127.0.0.1:8788`로 로그인합니다. Compose에서는 비밀번호 없는 로컬 CLI 인증을 사용하지 않습니다.
+
+### 기존 데이터 가져오기
+
+단독 서버의 `sshm-web-data`를 가져옵니다. `set-admin`보다 먼저, VM이 없는 새 환경에서 실행합니다. 원본은 읽기만 하며 SSH 비밀번호는 새 키로 다시 암호화합니다.
+
+```sh
+docker compose run --rm -v "$PWD/sshm-web-data:/import:ro" was import /import
+```
+
+Linux에서 파일 권한 오류가 나면 `run` 뒤에 `--user 0 --cap-add DAC_READ_SEARCH`를 추가합니다.
+
+### 설정과 백업
+
+`.env`에서 `WEB_PORT`, `WEB_BIND`(기본 `127.0.0.1`), `SSHM_WEB_PUBLIC_URL`, `SSHM_WEB_CHECK_INTERVAL`, `IMPORT_HOSTS_FILE`, `SSHM_WEB_HOSTS_TOKEN`, `SSHM_WEB_HOSTS_WRITE_TOKEN`을 지정할 수 있습니다. 외부에 공개할 때는 HTTPS 프록시를 `web` 앞에 두고 `SSHM_WEB_PUBLIC_URL`을 `https://` 주소로 설정합니다.
+
+`db`와 `key` 볼륨을 함께 백업해야 합니다. `key` 볼륨을 잃으면 저장된 SSH 비밀번호를 복호화할 수 없습니다. `docker compose down -v`는 모든 데이터를 삭제합니다.
+
+`./scripts/test-cluster.sh`는 임시 PostgreSQL과 Redis 컨테이너에서 서비스 분리 구성을 검증합니다.
+
+## 단독 실행
 
 Go 1.27.1 이상과 npm을 설치한 뒤 이 폴더에서 실행합니다.
 
@@ -17,7 +57,7 @@ go run ./cmd/webgate
 
 ### 사용자와 접속 권한
 
-사용자는 로그인 화면의 **사용자 회원가입**에서 이름, 전화번호, 소속, 아이디, 비밀번호를 등록합니다. 관리자는 **설정 → 사용자 접속 권한**에서 사용자를 선택하고 허용할 VM을 체크한 뒤 저장합니다. 회원은 허용된 VM만 조회하고 웹 터미널과 CLI로 연결할 수 있습니다. 허용을 해제하면 해당 사용자의 세션이 종료되어 다시 로그인해야 합니다.
+사용자는 로그인 화면의 **사용자 회원가입**에서 이름, 전화번호, 소속, 아이디, 비밀번호를 등록합니다. 관리자는 **설정 → 사용자 접속 권한**에서 사용자를 선택하고 허용할 VM을 체크한 뒤 저장합니다. 회원은 허용된 VM만 조회하고 웹 터미널과 CLI로 연결할 수 있습니다. 허용을 해제하면 해당 사용자의 세션이 종료되어 다시 로그인해야 합니다. **계정 삭제**는 접속 권한과 개인 SSH 계정까지 지우며, 비밀번호를 잊은 사용자는 삭제 후 다시 가입할 수 있습니다.
 
 회원이 터미널에서 처음 연결할 때는 `infra-admin login --user <아이디> <서버 주소>`를 실행합니다. 회원 연락처는 관리자 설정에서만 조회됩니다.
 
@@ -29,7 +69,7 @@ Windows와 macOS 설치 스크립트는 hosts 파일에 `infra-admin.com`을 등
 
 웹의 **VM 등록**에서 별칭, 주소, SSH 계정과 비밀번호를 입력하고 **등록**을 누릅니다. **터미널 열기**는 VM 목록에서 사용할 수 있습니다. **전체 연결 확인**은 등록된 모든 VM에 저장된 정보로 SSH 로그인할 수 있는지 검사합니다.
 
-VM의 SSH 서버에서 등록한 계정의 비밀번호 인증을 허용하고, Infra Console 서버에서 VM의 주소와 SSH 포트에 접근할 수 있어야 합니다. 앱은 첫 연결에서 받은 SSH 서버 키를 기억하고 이후 연결에서 확인합니다. VM을 재설치해 키가 바뀌었다면 대상 VM을 확인한 뒤 등록을 새로 만들 수 있습니다.
+VM의 SSH 서버에서 등록한 계정의 비밀번호 인증을 허용하고, Infra Console 서버에서 VM의 주소와 SSH 포트에 접근할 수 있어야 합니다. 앱은 첫 연결에서 받은 SSH 서버 키를 기억하고 이후 연결에서 확인합니다. VM을 재설치해 키가 바뀌었다면 대상 VM을 확인한 뒤 관리자가 **상세 → 서버 키 초기화**를 누릅니다.
 
 ## 터미널에서 VM 열기
 

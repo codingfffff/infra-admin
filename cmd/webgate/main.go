@@ -14,11 +14,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Gu1llaum-3/sshm/internal/infra"
@@ -28,10 +30,17 @@ import (
 //go:embed web/*
 var web embed.FS
 
+const (
+	roleAPI     = "api"     // accounts, inventory and history
+	roleGateway = "gateway" // SSH terminals, forwarding and connection checks
+)
+
 const sessionCookie = "sshm_web_session"
 const sessionDuration = 8 * time.Hour
 
 type app struct {
+	cluster         *cluster // nil when running alone on local files
+	role            string
 	activity        activityLog
 	personal        *infra.Inventory
 	personalMu      sync.Mutex
@@ -62,6 +71,8 @@ type loginSession struct {
 	cancel     context.CancelFunc
 	cli        bool
 	user       string
+	epoch      int64  // cluster only
+	key        string // cluster only
 }
 
 func main() {
@@ -71,8 +82,10 @@ func main() {
 		err = run()
 	case os.Args[1] == "set-admin":
 		err = setAdmin(os.Args[2:])
+	case os.Args[1] == "import" && len(os.Args) == 3:
+		err = importFiles(os.Args[2])
 	default:
-		err = errors.New("사용법: webgate [set-admin [아이디]]")
+		err = errors.New("사용법: webgate [set-admin [아이디] | import <데이터 폴더>]")
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -111,71 +124,58 @@ func run() error {
 		return err
 	}
 	defer listener.Close()
-	store, err := infra.OpenInventory(inventoryPath(),
-		envOr("SSHM_WEB_KEY_FILE", filepath.Join(filepath.Dir(inventoryPath()), "ssh.key")))
+	role := os.Getenv("SSHM_WEB_ROLE")
+	if role != "" && role != roleAPI && role != roleGateway {
+		return errors.New("SSHM_WEB_ROLE에는 api 또는 gateway를 사용하세요")
+	}
+	shared, err := connectCluster()
 	if err != nil {
 		return err
 	}
-	hostDocuments, err := infra.OpenHostsDocuments(filepath.Join(filepath.Dir(inventoryPath()), "hosts.json"), store)
-	if err != nil {
-		return err
-	}
-	aliasOrigin, localListener, err := setupLocalDomain(port, bindIP.IsLoopback() && origin == localOrigin, runtime.GOOS)
-	if err != nil {
-		return err
-	}
-	if localListener != nil {
-		defer localListener.Close()
-	}
-	adminFile := adminPath()
-	admin, err := openAdmin(adminFile)
-	if err != nil {
-		return err
-	}
-	users, err := openUsers(filepath.Join(filepath.Dir(adminFile), "users.json"))
-	if err != nil {
-		return fmt.Errorf("사용자 계정 읽기: %w", err)
-	}
-	var localCLI managed.Client
-	if bindIP.IsLoopback() && origin == localOrigin && os.Getenv("SSHM_WEB_LOCAL_CLI") != "0" {
-		localCLI, err = managed.ProvisionLocalCLI(localOrigin)
-		if err != nil {
-			return fmt.Errorf("로컬 CLI 인증 설정: %w", err)
-		}
+	if shared != nil {
+		defer shared.close()
+	} else if role != "" {
+		return errors.New("SSHM_WEB_ROLE에는 SSHM_WEB_DATABASE_URL과 SSHM_WEB_REDIS_URL이 필요합니다")
 	}
 	app := &app{
-		store: store, admin: admin, adminFile: adminFile, users: users, hostsToken: hostsToken, hostsWriteToken: hostsWriteToken, hostDocuments: hostDocuments,
-		localCLI: localCLI,
-		origin:   origin, localOrigin: aliasOrigin,
+		cluster: shared, role: role, adminFile: adminPath(), hostsToken: hostsToken, hostsWriteToken: hostsWriteToken, origin: origin,
 		assets: envOr("SSHM_WEB_ASSETS", "node_modules"), sessions: make(map[string]loginSession),
 		terminals: make(chan struct{}, 16),
 	}
-	app.personal, err = infra.OpenInventory(filepath.Join(filepath.Dir(inventoryPath()), "personal.json"), envOr("SSHM_WEB_KEY_FILE", filepath.Join(filepath.Dir(inventoryPath()), "ssh.key")))
+	if shared != nil {
+		err = app.openShared(role != roleGateway)
+	} else {
+		err = app.openFiles(filepath.Dir(inventoryPath()))
+	}
 	if err != nil {
 		return err
 	}
-	if err := app.activity.load(filepath.Join(filepath.Dir(inventoryPath()), "connections.json")); err != nil {
+	standalone := shared == nil && bindIP.IsLoopback() && origin == localOrigin
+	aliasOrigin, localListener, err := setupLocalDomain(port, standalone, runtime.GOOS)
+	if err != nil {
 		return err
+	}
+	app.localOrigin = aliasOrigin
+	if localListener != nil {
+		defer localListener.Close()
+	}
+	if standalone && os.Getenv("SSHM_WEB_LOCAL_CLI") != "0" {
+		app.localCLI, err = managed.ProvisionLocalCLI(localOrigin)
+		if err != nil {
+			return fmt.Errorf("로컬 CLI 인증 설정: %w", err)
+		}
 	}
 	interval, err := time.ParseDuration(envOr("SSHM_WEB_CHECK_INTERVAL", "5m"))
 	if err != nil || interval < 0 || interval > 0 && interval < time.Minute {
 		return errors.New("SSHM_WEB_CHECK_INTERVAL은 0 또는 1m 이상이어야 합니다")
 	}
-	if interval > 0 {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					app.scheduleChecks(loginSession{ctx: ctx}, store.List())
-				}
-			}
-		}()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if interval > 0 && role != roleAPI {
+		go every(ctx, interval, "자동 연결 확인", func() error { return app.checkAll(ctx, interval) })
+	}
+	if shared != nil && role != roleAPI {
+		go every(ctx, 2*time.Second, "세션 점검", app.sweepShells)
 	}
 	log.Printf("Infra Console %s (수신 %s)", app.origin, address)
 	server := &http.Server{Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
@@ -190,7 +190,51 @@ func run() error {
 			}
 		}()
 	}
-	return server.Serve(listener)
+	failed := make(chan error, 1)
+	go func() { failed <- server.Serve(listener) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	stop()
+	shutdown, cancel := storageContext()
+	defer cancel()
+	err = server.Shutdown(shutdown)
+	app.activity.closeAll()
+	return err
+}
+
+func every(ctx context.Context, interval time.Duration, name string, run func() error) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := run(); err != nil {
+				log.Printf("%s 실패: %v", name, err)
+			}
+		}
+	}
+}
+
+// checkAll starts a scheduled check. In a cluster only the first gateway to reach each interval runs it.
+func (a *app) checkAll(ctx context.Context, interval time.Duration) error {
+	if a.cluster != nil {
+		limit, cancel := storageContext()
+		defer cancel()
+		first, err := a.cluster.redis.SetNX(limit, "infra:checks:scheduled", 1, interval-time.Second).Result()
+		if err != nil || !first {
+			return err
+		}
+	}
+	vms, err := a.store.List()
+	if err != nil {
+		return err
+	}
+	return a.scheduleChecks(loginSession{ctx: ctx}, vms)
 }
 
 func parsePublicOrigin(value, localOrigin string) (string, error) {
@@ -204,7 +248,8 @@ func parsePublicOrigin(value, localOrigin string) (string, error) {
 		parsed.Host = strings.ToLower(parsed.Host)
 	}
 	origin := parsed.Scheme + "://" + parsed.Host
-	if parsed.Scheme != "https" && origin != localOrigin && !localDomain {
+	loopback := parsed.Scheme == "http" && net.ParseIP(parsed.Hostname()).IsLoopback() // e.g. a published container port
+	if parsed.Scheme != "https" && origin != localOrigin && !localDomain && !loopback {
 		return "", errors.New("SSHM_WEB_PUBLIC_URL의 외부 주소에는 HTTPS를 사용하세요")
 	}
 	return origin, nil
@@ -221,8 +266,7 @@ func validToken(token string) bool {
 	return len(token) >= 32 && len(token) <= 256 && strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) < 0
 }
 
-func (a *app) routes() http.Handler {
-	mux := http.NewServeMux()
+func (a *app) assetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", static("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", static("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", static("style.css", "text/css; charset=utf-8"))
@@ -234,6 +278,9 @@ func (a *app) routes() http.Handler {
 			http.ServeFile(w, r, filepath.Join(a.assets, filepath.FromSlash(asset)))
 		})
 	}
+}
+
+func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/login", a.login)
 	mux.HandleFunc("POST /api/signup", a.signup)
 	mux.HandleFunc("GET /api/setup", a.setupStatus)
@@ -250,18 +297,25 @@ func (a *app) routes() http.Handler {
 		}{true, sessionRole(requestPrincipal(r).user)})
 	}))
 	mux.HandleFunc("GET /api/vms", a.requireUser(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, a.visibleVMs(requestPrincipal(r)))
+		vms, err := a.visibleVMs(requestPrincipal(r))
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, vms)
 	}))
 	mux.HandleFunc("POST /api/vms", a.requireAdmin(a.saveVM))
 	mux.HandleFunc("GET /api/groups", a.requireWebAdmin(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, a.store.Groups())
+		groups, err := a.store.Groups()
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, groups)
 	}))
 	mux.HandleFunc("POST /api/groups", a.requireWebAdmin(a.saveGroup))
 	mux.HandleFunc("PUT /api/groups", a.requireWebAdmin(a.saveGroup))
 	mux.HandleFunc("DELETE /api/groups", a.requireWebAdmin(a.deleteGroup))
-	mux.HandleFunc("GET /api/vms/check", a.requireUser(a.checkReport))
-	mux.HandleFunc("POST /api/vms/check", a.requireUser(a.startChecks))
-	mux.HandleFunc("POST /api/cli/vms/check", a.requireCLI(a.startChecks))
 	mux.HandleFunc("PUT /api/vms/{id}", a.requireAdmin(a.saveVM))
 	mux.HandleFunc("DELETE /api/vms/{id}", a.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
@@ -281,9 +335,35 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/hosts/import", a.requireWebAdmin(a.hostCandidates))
 	mux.HandleFunc("GET /api/hosts/document", a.hostsDocument)
 	mux.HandleFunc("PUT /api/hosts/document", a.updateHostsDocument)
+	mux.HandleFunc("DELETE /api/vms/{id}/host-key", a.requireWebAdmin(a.resetHostKey))
+	mux.HandleFunc("DELETE /api/admin/users/{username}", a.requireWebAdmin(a.deleteUser))
+}
+
+// gatewayRoutes open SSH connections to VMs.
+func (a *app) gatewayRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/vms/check", a.requireUser(a.checkReport))
+	mux.HandleFunc("POST /api/vms/check", a.requireUser(a.startChecks))
+	mux.HandleFunc("POST /api/cli/vms/check", a.requireCLI(a.startChecks))
 	mux.HandleFunc("GET /api/vms/{id}/terminal", a.terminal(false))
 	mux.HandleFunc("GET /api/cli/vms/{id}/terminal", a.terminal(true))
+}
+
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	if a.role == "" {
+		a.assetRoutes(mux)
+	}
+	if a.role != roleGateway {
+		a.apiRoutes(mux)
+	}
+	if a.role != roleAPI {
+		a.gatewayRoutes(mux)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			a.health(w, r)
+			return
+		}
 		origin := a.requestOrigin(r)
 		if origin == "" {
 			writeError(w, http.StatusBadRequest, "등록된 주소에서 접속하세요")
@@ -343,6 +423,10 @@ func (a *app) session(r *http.Request) (string, loginSession, bool) {
 }
 
 func (a *app) findSession(value string, cli bool) (loginSession, bool) {
+	if a.cluster != nil {
+		session, ok := a.cluster.findSession(value)
+		return session, ok && session.cli == cli
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	session, ok := a.sessions[value]
@@ -367,16 +451,19 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "등록된 웹 주소로 접속하세요")
 		return
 	}
-	a.authenticate(w, r, func(user string) {
+	a.authenticate(w, r, func(user string, epoch int64) {
 		if old, _, ok := a.session(r); ok {
-			a.revoke(old)
+			if err := a.revoke(old); err != nil {
+				writeStoreError(w, err)
+				return
+			}
 		}
-		a.startWebSession(w, r, user)
+		a.startWebSession(w, r, user, epoch)
 	})
 }
 
-func (a *app) startWebSession(w http.ResponseWriter, r *http.Request, user string) {
-	token, ok := a.startSession(w, false, user)
+func (a *app) startWebSession(w http.ResponseWriter, r *http.Request, user string, epoch int64) {
+	token, ok := a.issueSession(w, false, user, "", epoch)
 	if !ok {
 		return
 	}
@@ -389,22 +476,21 @@ func (a *app) cliLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "CLI에서 로그인하세요")
 		return
 	}
-	a.authenticate(w, r, func(user string) {
-		if token, ok := a.issueSession(w, true, user, bearer(r)); ok {
+	a.authenticate(w, r, func(user string, epoch int64) {
+		if token, ok := a.issueSession(w, true, user, bearer(r), epoch); ok {
 			writeJSON(w, http.StatusOK, map[string]string{"token": token, "role": sessionRole(user)})
 		}
 	})
 }
 
-func (a *app) startSession(w http.ResponseWriter, cli bool, user string) (string, bool) {
-	return a.issueSession(w, cli, user, "")
-}
-
-func (a *app) issueSession(w http.ResponseWriter, cli bool, user, previous string) (string, bool) {
+func (a *app) issueSession(w http.ResponseWriter, cli bool, user, previous string, epoch int64) (string, bool) {
 	token, err := infra.RandomToken(32)
 	if err != nil {
 		writeStoreError(w, err)
 		return "", false
+	}
+	if a.cluster != nil {
+		return token, a.cluster.saveSession(w, token, cli, user, previous, epoch)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -445,13 +531,17 @@ func (a *app) issueSession(w http.ResponseWriter, cli bool, user, previous strin
 	return token, true
 }
 
-func (a *app) revoke(token string) {
+func (a *app) revoke(token string) error {
+	if a.cluster != nil {
+		return a.cluster.revokeToken(token)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if session, ok := a.sessions[token]; ok {
 		session.cancel()
 		delete(a.sessions, token)
 	}
+	return nil
 }
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {
@@ -460,7 +550,10 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token, _, ok := a.session(r); ok {
-		a.revoke(token)
+		if err := a.revoke(token); err != nil {
+			writeStoreError(w, err)
+			return
+		}
 	}
 	http.SetCookie(w, a.cookie(r, "", -1))
 	w.WriteHeader(http.StatusNoContent)
@@ -468,7 +561,12 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) hosts(w http.ResponseWriter, r *http.Request) {
 	if a.allowHosts(w, r, false) {
-		writeJSON(w, http.StatusOK, a.hostDocuments.Entries())
+		entries, err := a.hostDocuments.Entries()
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, entries)
 	}
 }
 
@@ -495,6 +593,17 @@ func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, vm)
+}
+
+// resetHostKey accepts a reinstalled VM's new SSH server key on its next connection.
+func (a *app) resetHostKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := a.store.ResetHostKey(id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	a.checks.invalidate(id)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *app) saveGroup(w http.ResponseWriter, r *http.Request) {

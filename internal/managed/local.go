@@ -76,6 +76,20 @@ func LoadLocalCLI() (Client, error) {
 	return local, localErr
 }
 
+// dropLocalProfile lets an explicit login replace the automatic credential for the same address.
+// It would otherwise hide the login once another server, such as Docker Compose, uses that address.
+func dropLocalProfile(address string) error {
+	path, err := localProfilePath()
+	if err != nil {
+		return err
+	}
+	local, err := readLocalProfile(path)
+	if err != nil || local.URL != address {
+		return nil
+	}
+	return os.Remove(path)
+}
+
 // ProvisionLocalCLI establishes a credential readable by the user running the local server.
 func ProvisionLocalCLI(address string) (Client, error) {
 	if !isLocalProfileURL(address) {

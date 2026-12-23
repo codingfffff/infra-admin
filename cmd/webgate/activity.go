@@ -25,6 +25,7 @@ type connectionEvent struct {
 	Ended   *time.Time
 }
 type activityLog struct {
+	db     *cluster // nil when history is kept in the local file
 	mu     sync.Mutex
 	path   string
 	recent []connectionEvent
@@ -70,10 +71,20 @@ func (l *activityLog) start(vmID, vm, user, channel string, cancel context.Cance
 	if user == "" {
 		user = "관리자"
 	}
+	event := connectionEvent{ID: id, VMID: vmID, VM: vm, User: user, Channel: channel, Status: "연결 중", Started: time.Now().UTC()}
+	if l.db != nil {
+		if err := l.db.insertConnection(event); err != nil {
+			return "", err
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.live == nil {
 		l.live = make(map[string]context.CancelFunc)
+	}
+	if l.db != nil {
+		l.live[id] = cancel
+		return id, nil
 	}
 	for i := 0; len(l.recent) >= 1000 && i < len(l.recent); i++ {
 		if l.live[l.recent[i].ID] == nil {
@@ -82,17 +93,24 @@ func (l *activityLog) start(vmID, vm, user, channel string, cancel context.Cance
 		}
 	}
 	l.live[id] = cancel
-	l.recent = append(l.recent, connectionEvent{ID: id, VMID: vmID, VM: vm, User: user, Channel: channel, Status: "연결 중", Started: time.Now().UTC()})
+	l.recent = append(l.recent, event)
 	l.persist()
 	return id, nil
 }
 func (l *activityLog) update(id, status string, finished bool) {
+	if l.db != nil {
+		if err := l.db.updateConnection(id, status, finished); err != nil {
+			log.Printf("접속 이력 저장 실패: %v", err)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if finished {
+		delete(l.live, id)
+	}
 	for i := range l.recent {
 		if l.recent[i].ID == id {
 			if finished {
-				delete(l.live, id)
 				now := time.Now().UTC()
 				l.recent[i].Ended = &now
 			}
@@ -106,6 +124,15 @@ func (l *activityLog) update(id, status string, finished bool) {
 }
 func (a *app) listActivity(w http.ResponseWriter, r *http.Request) {
 	l := &a.activity
+	if l.db != nil {
+		items, err := l.db.connections()
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, 200, items)
+		return
+	}
 	l.mu.Lock()
 	items := append([]connectionEvent{}, l.recent...)
 	l.mu.Unlock()
@@ -115,6 +142,17 @@ func (a *app) listActivity(w http.ResponseWriter, r *http.Request) {
 func (a *app) endActivity(w http.ResponseWriter, r *http.Request) {
 	l := &a.activity
 	id := r.PathValue("id")
+	if l.db != nil {
+		switch found, err := l.db.endConnection(id); {
+		case err != nil:
+			writeStoreError(w, err)
+		case !found:
+			writeError(w, 404, "종료된 세션입니다")
+		default:
+			w.WriteHeader(204)
+		}
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cancel := l.live[id]
@@ -139,6 +177,21 @@ func (a *app) closeUnavailable(vmID string, deleted bool) {
 	for _, event := range l.recent {
 		if cancel := l.live[event.ID]; cancel != nil && event.VMID == vmID && (deleted || event.User != "관리자" && !a.mayConnect(loginSession{user: event.User}, vmID)) {
 			cancel()
+		}
+	}
+}
+
+// closeAll ends every open connection and waits briefly for their history to be saved.
+func (l *activityLog) closeAll() {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		l.mu.Lock()
+		for _, cancel := range l.live {
+			cancel()
+		}
+		open := len(l.live)
+		l.mu.Unlock()
+		if open == 0 {
+			return
 		}
 	}
 }

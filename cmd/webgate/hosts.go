@@ -42,7 +42,12 @@ func (a *app) allowHosts(w http.ResponseWriter, r *http.Request, write bool) boo
 
 func (a *app) hostsDocument(w http.ResponseWriter, r *http.Request) {
 	if a.allowHosts(w, r, false) {
-		writeJSON(w, http.StatusOK, a.hostDocuments.Current())
+		doc, err := a.hostDocuments.Current()
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, doc)
 	}
 }
 

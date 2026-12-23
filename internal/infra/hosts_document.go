@@ -20,56 +20,114 @@ type HostsDocument struct {
 	Revision string `json:"revision"`
 }
 
+// HostOverrides maps a hostname to its edited entry, or to nil when the VM default was removed.
+type HostOverrides map[string]*Host
+
+// HostsBackend persists hosts edits. Update must run its callback exclusively.
+type HostsBackend interface {
+	Read() (HostOverrides, error)
+	Update(func(HostOverrides) (HostOverrides, error)) error
+}
+
 type HostsDocuments struct {
+	vms     *Inventory
+	backend HostsBackend
+}
+
+type fileHosts struct {
 	mu        sync.Mutex
 	path      string
-	vms       *Inventory
-	overrides map[string]*Host
+	overrides HostOverrides
+}
+
+func (f *fileHosts) Read() (HostOverrides, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.overrides, nil
+}
+
+func (f *fileHosts) Update(change func(HostOverrides) (HostOverrides, error)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	next, err := change(f.overrides)
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := WriteAtomic(f.path, append(raw, '\n'), 0600); err != nil {
+		return err
+	}
+	f.overrides = next
+	return nil
 }
 
 func OpenHostsDocuments(path string, vms *Inventory) (*HostsDocuments, error) {
-	s := &HostsDocuments{path: path, vms: vms, overrides: make(map[string]*Host)}
+	overrides := make(HostOverrides)
 	raw, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(raw, &s.overrides); err != nil {
+		if err := json.Unmarshal(raw, &overrides); err != nil {
 			return nil, fmt.Errorf("hosts 설정 읽기: %w", err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	}
-	return s, nil
+	return OpenSharedHostsDocuments(&fileHosts{path: path, overrides: overrides}, vms), nil
 }
 
-func (s *HostsDocuments) defaults() map[string]Host {
+func OpenSharedHostsDocuments(backend HostsBackend, vms *Inventory) *HostsDocuments {
+	return &HostsDocuments{vms: vms, backend: backend}
+}
+
+// ImportFrom copies the edits of another document.
+func (s *HostsDocuments) ImportFrom(source *HostsDocuments) error {
+	from, err := source.backend.Read()
+	if err != nil {
+		return err
+	}
+	return s.backend.Update(func(HostOverrides) (HostOverrides, error) { return from, nil })
+}
+
+func (s *HostsDocuments) defaults() (map[string]Host, error) {
+	vms, err := s.vms.List()
+	if err != nil {
+		return nil, err
+	}
 	defaults := make(map[string]Host)
-	for _, vm := range s.vms.List() {
+	for _, vm := range vms {
 		if host, ok := vm.Host(); ok {
 			host.IP = net.ParseIP(host.IP).String()
 			defaults[host.Alias] = host
 		}
 	}
-	return defaults
+	return defaults, nil
 }
 
-func (s *HostsDocuments) Current() HostsDocument {
-	return newHostsDocument(s.Entries())
+func (s *HostsDocuments) Current() (HostsDocument, error) {
+	entries, err := s.Entries()
+	return newHostsDocument(entries), err
 }
 
-func (s *HostsDocuments) Entries() []Host {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.resolve(s.defaults())
+func (s *HostsDocuments) Entries() ([]Host, error) {
+	defaults, err := s.defaults()
+	if err != nil {
+		return nil, err
+	}
+	overrides, err := s.backend.Read()
+	return overrides.resolve(defaults), err
 }
 
-func (s *HostsDocuments) resolve(defaults map[string]Host) []Host {
-	entries := make([]Host, 0, len(defaults)+len(s.overrides))
+func (overrides HostOverrides) resolve(defaults map[string]Host) []Host {
+	entries := make([]Host, 0, len(defaults)+len(overrides))
 	for alias, host := range defaults {
-		if _, overridden := s.overrides[alias]; !overridden {
+		if _, overridden := overrides[alias]; !overridden {
 			entries = append(entries, host)
 		}
 	}
-	for _, item := range s.overrides {
+	for _, item := range overrides {
 		if item != nil {
 			entries = append(entries, *item)
 		}
@@ -82,32 +140,31 @@ func (s *HostsDocuments) Update(document HostsDocument) (HostsDocument, error) {
 	if err != nil {
 		return HostsDocument{}, &ValidationError{err}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	defaults := s.defaults()
-	if current := newHostsDocument(s.resolve(defaults)); document.Revision != current.Revision {
-		return HostsDocument{}, ErrHostsRevision
-	}
-	proposed := indexHosts(entries)
-	overrides := make(map[string]*Host)
-	for alias := range defaults {
-		if _, present := proposed[alias]; !present {
-			overrides[alias] = nil
+	err = s.backend.Update(func(current HostOverrides) (HostOverrides, error) {
+		defaults, err := s.defaults()
+		if err != nil {
+			return nil, err
 		}
-	}
-	for alias, entry := range proposed {
-		if defaults[alias] != entry {
-			overrides[alias] = &entry
+		if document.Revision != newHostsDocument(current.resolve(defaults)).Revision {
+			return nil, ErrHostsRevision
 		}
-	}
-	raw, err := json.MarshalIndent(overrides, "", "  ")
+		proposed := indexHosts(entries)
+		overrides := make(HostOverrides)
+		for alias := range defaults {
+			if _, present := proposed[alias]; !present {
+				overrides[alias] = nil
+			}
+		}
+		for alias, entry := range proposed {
+			if defaults[alias] != entry {
+				overrides[alias] = &entry
+			}
+		}
+		return overrides, nil
+	})
 	if err != nil {
 		return HostsDocument{}, err
 	}
-	if err := WriteAtomic(s.path, append(raw, '\n'), 0600); err != nil {
-		return HostsDocument{}, err
-	}
-	s.overrides = overrides
 	return newHostsDocument(entries), nil
 }
 

@@ -162,7 +162,7 @@
           <label class="settings-fields">사용자<select id="settings-user"></select></label>
           <p id="user-details" class="user-details"></p>
           <fieldset class="grant-list"><legend>접속 가능한 VM</legend><div id="vm-grants"></div></fieldset>
-          <button type="submit" class="primary">접속 권한 저장</button>
+          <div class="page-actions"><button type="submit" class="primary">접속 권한 저장</button><button type="button" class="danger" id="delete-user">계정 삭제</button></div>
         </form>
         <p class="error" id="users-error" role="alert" hidden></p>
         <p id="users-message" role="status" hidden></p>
@@ -170,7 +170,7 @@
     </main>
     <main class="content" id="activity-page" hidden><header class="page-header"><h1>접속 이력 · 세션</h1><label><input id="active-only" type="checkbox"> 진행 중만</label></header><div class="activity-tools"><label>이력 검색<input id="activity-search" type="search" placeholder="VM, 사용자, 상태"></label><label>접속 경로<select id="activity-channel"><option value="">모든 경로</option><option>웹</option><option>CLI</option><option>CLI 포워딩</option></select></label></div><p id="activity-error" role="alert"></p><div class="inventory table-wrap"><table><thead><tr><th>VM</th><th>사용자</th><th>경로</th><th>시작</th><th>종료</th><th>상태</th><th></th></tr></thead><tbody id="activity-rows"></tbody></table><p id="activity-empty" class="empty">접속 기록이 없습니다.</p></div></main>
   </div>
-  <dialog id="detail-dialog"><form id="private-form" class="dialog-body"><header class="dialog-header"><h2 id="detail-title"></h2><button type="button" data-close="detail-dialog" aria-label="닫기">×</button></header><dl id="detail-values"></dl><label>접속 네트워크<select id="detail-network"></select></label><button type="button" class="primary" id="detail-connect">터미널 열기</button><h3>내 SSH 계정</h3><label>SSH 사용자<input name="username" autocomplete="off" required></label><label>SSH 비밀번호<input id="private-password" name="password" type="password" autocomplete="new-password" required></label><div><button>내 계정 저장</button> <button type="button" id="private-remove">기본 계정 사용</button></div><p id="private-message" role="status"></p></form></dialog>
+  <dialog id="detail-dialog"><form id="private-form" class="dialog-body"><header class="dialog-header"><h2 id="detail-title"></h2><button type="button" data-close="detail-dialog" aria-label="닫기">×</button></header><dl id="detail-values"></dl><label>접속 네트워크<select id="detail-network"></select></label><button type="button" class="primary" id="detail-connect">터미널 열기</button><h3>내 SSH 계정</h3><label>SSH 사용자<input name="username" autocomplete="off" required></label><label>SSH 비밀번호<input id="private-password" name="password" type="password" autocomplete="new-password" required></label><div><button>내 계정 저장</button> <button type="button" id="private-remove">기본 계정 사용</button></div><p id="private-message" role="status"></p><section id="host-key-section" hidden><h3>SSH 서버 키</h3><p>VM을 재설치해 키가 바뀐 것을 확인했다면 초기화하세요. 다음 연결에서 새 키를 기억합니다.</p><button type="button" class="danger" id="reset-host-key">서버 키 초기화</button></section></form></dialog>
 
   <dialog id="vm-dialog" aria-labelledby="vm-title">
     <form id="vm-form" class="dialog-body">

@@ -6,10 +6,9 @@ import (
 	"strings"
 )
 
-func (s *Inventory) Groups() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]string{}, s.groups...)
+func (s *Inventory) Groups() ([]string, error) {
+	data, err := s.backend.Read()
+	return append([]string{}, data.Groups...), err
 }
 
 // PutGroup creates an empty group or renames a group and its VMs in one write.
@@ -18,24 +17,29 @@ func (s *Inventory) PutGroup(previous, name string) (string, error) {
 	if !validLabel(name) || name == ungrouped {
 		return "", &ValidationError{errors.New("그룹 이름은 1~48자로 입력하세요. ‘미분류’는 기본 그룹입니다")}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	index := slices.Index(s.groups, previous)
-	if previous != "" && index < 0 {
-		return "", ErrGroupNotFound
+	err := s.update(func(data *InventoryData) error {
+		index := slices.Index(data.Groups, previous)
+		if previous != "" && index < 0 {
+			return ErrGroupNotFound
+		}
+		if previous == name {
+			return errUnchanged
+		}
+		if slices.Contains(data.Groups, name) {
+			return ErrGroupConflict
+		}
+		if previous == "" {
+			data.Groups = append(data.Groups, name)
+			return nil
+		}
+		data.Groups[index] = name
+		moveGroupVMs(data.VMs, previous, name)
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
-	if previous == name {
-		return name, nil
-	}
-	if slices.Contains(s.groups, name) {
-		return "", ErrGroupConflict
-	}
-	groups := slices.Clone(s.groups)
-	if previous == "" {
-		return name, s.save(s.vms, append(groups, name))
-	}
-	groups[index] = name
-	return name, s.save(moveGroupVMs(s.vms, previous, name), groups)
+	return name, nil
 }
 
 // DeleteGroup removes a group and moves its VMs to the default group in one write.
@@ -43,22 +47,21 @@ func (s *Inventory) DeleteGroup(name string) error {
 	if name == ungrouped {
 		return &ValidationError{errors.New("기본 그룹 ‘미분류’는 삭제할 수 없습니다")}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	index := slices.Index(s.groups, name)
-	if index < 0 {
-		return ErrGroupNotFound
-	}
-	groups := slices.Delete(slices.Clone(s.groups), index, index+1)
-	return s.save(moveGroupVMs(s.vms, name, ungrouped), groups)
+	return s.update(func(data *InventoryData) error {
+		index := slices.Index(data.Groups, name)
+		if index < 0 {
+			return ErrGroupNotFound
+		}
+		data.Groups = slices.Delete(data.Groups, index, index+1)
+		moveGroupVMs(data.VMs, name, ungrouped)
+		return nil
+	})
 }
 
-func moveGroupVMs(vms []record, previous, name string) []record {
-	vms = slices.Clone(vms)
+func moveGroupVMs(vms []Record, previous, name string) {
 	for index := range vms {
 		if vms[index].Group == previous {
 			vms[index].Group = name
 		}
 	}
-	return vms
 }

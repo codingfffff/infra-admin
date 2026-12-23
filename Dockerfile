@@ -15,6 +15,13 @@ COPY cmd/webgate/ ./cmd/webgate/
 COPY internal/ ./internal/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/webgate ./cmd/webgate
 
+FROM nginx:stable-alpine AS web
+COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY cmd/webgate/web/ /usr/share/nginx/html/
+COPY --from=assets /build/node_modules/@xterm/xterm/lib/xterm.js /build/node_modules/@xterm/xterm/css/xterm.css \
+    /build/node_modules/@xterm/addon-fit/lib/addon-fit.js /usr/share/nginx/html/assets/
+EXPOSE 8080
+
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates \
     && addgroup -S -g 10001 infra \

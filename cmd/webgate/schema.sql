@@ -1,0 +1,65 @@
+CREATE TABLE IF NOT EXISTS admin (
+  singleton     boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  username      text NOT NULL,
+  password_hash text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  username      text PRIMARY KEY,
+  name          text NOT NULL,
+  phone         text NOT NULL,
+  organization  text NOT NULL,
+  password_hash text NOT NULL,
+  vm_ids        text[] NOT NULL DEFAULT '{}',
+  workspaces    text[] NOT NULL DEFAULT '{}'
+);
+
+-- scope is 'shared' for the VM list and 'personal' for per-user SSH credentials.
+CREATE TABLE IF NOT EXISTS vms (
+  id                 text PRIMARY KEY,
+  scope              text NOT NULL,
+  position           bigint GENERATED ALWAYS AS IDENTITY,
+  alias              text NOT NULL,
+  address            text NOT NULL,
+  port               integer NOT NULL,
+  username           text NOT NULL,
+  group_name         text NOT NULL,
+  workspace          text NOT NULL,
+  owner              text NOT NULL,
+  notes              text NOT NULL,
+  vpn_address        text NOT NULL,
+  hosts_ip           text NOT NULL,
+  skip_hosts         boolean NOT NULL,
+  tags               text[] NOT NULL,
+  host_key           text NOT NULL,
+  encrypted_password bytea NOT NULL,
+  UNIQUE (scope, alias)
+);
+
+CREATE TABLE IF NOT EXISTS vm_groups (
+  scope    text NOT NULL,
+  name     text NOT NULL,
+  position integer NOT NULL,
+  PRIMARY KEY (scope, name)
+);
+
+-- A row without an address hides the default entry of that VM.
+CREATE TABLE IF NOT EXISTS hosts_overrides (
+  alias      text PRIMARY KEY,
+  group_name text,
+  ip         text
+);
+
+-- seen is refreshed by the gateway that owns an open connection.
+CREATE TABLE IF NOT EXISTS connections (
+  id       text PRIMARY KEY,
+  vm_id    text NOT NULL,
+  vm       text NOT NULL,
+  username text NOT NULL,
+  channel  text NOT NULL,
+  status   text NOT NULL,
+  started  timestamptz NOT NULL DEFAULT now(),
+  ended    timestamptz,
+  seen     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS connections_started ON connections (started DESC);

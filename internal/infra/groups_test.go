@@ -19,12 +19,20 @@ func TestGroupsPersistWithLegacyVMs(t *testing.T) {
 		}
 		return store
 	}
+	groups := func(store *Inventory) []string {
+		t.Helper()
+		names, err := store.Groups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
 	store := open()
 	vm, err := store.Put("", VM{Alias: "db", Group: "개발", Address: "127.0.0.1", Port: 22, Username: "tester"}, []byte("!"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := json.Marshal(store.vms)
+	legacy, err := json.Marshal(store.backend.(*fileInventory).data.VMs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,8 +40,8 @@ func TestGroupsPersistWithLegacyVMs(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = open()
-	if !slices.Equal(store.Groups(), []string{"개발"}) {
-		t.Fatalf("existing VM group missing: %v", store.Groups())
+	if !slices.Equal(groups(store), []string{"개발"}) {
+		t.Fatalf("existing VM group missing: %v", groups(store))
 	}
 	if _, err := store.PutGroup("", "빈 그룹"); err != nil {
 		t.Fatal(err)
@@ -42,8 +50,8 @@ func TestGroupsPersistWithLegacyVMs(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = open()
-	if !slices.Equal(store.Groups(), []string{"운영", "빈 그룹"}) {
-		t.Fatalf("saved groups did not survive reopen: %v", store.Groups())
+	if !slices.Equal(groups(store), []string{"운영", "빈 그룹"}) {
+		t.Fatalf("saved groups did not survive reopen: %v", groups(store))
 	}
 	updated, password, err := store.SSHCredentials(vm.ID)
 	defer clear(password)
@@ -56,8 +64,8 @@ func TestGroupsPersistWithLegacyVMs(t *testing.T) {
 		}
 	}
 	store = open()
-	if len(store.Groups()) != 0 {
-		t.Fatalf("deleted groups survived reopen: %v", store.Groups())
+	if len(groups(store)) != 0 {
+		t.Fatalf("deleted groups survived reopen: %v", groups(store))
 	}
 	moved, savedPassword, err := store.SSHCredentials(vm.ID)
 	defer clear(savedPassword)

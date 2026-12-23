@@ -1,0 +1,78 @@
+map "${SSHM_WEB_PUBLIC_URL}" $public_host {
+    "~^https?://(?<host_part>[^/]+)" $host_part;
+}
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+limit_req_zone $binary_remote_addr zone=login:1m rate=2r/s;
+limit_req_status 429;
+
+server {
+    listen 8080;
+    server_tokens off;
+    root /usr/share/nginx/html;
+    client_max_body_size 1m;
+
+    # Look services up again after they are scaled or recreated.
+    resolver 127.0.0.11 valid=5s;
+    set $was http://was:8788;
+    set $gateway http://gateway:8788;
+
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://$http_host wss://$http_host; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    # The services send these themselves.
+    proxy_hide_header Cache-Control;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header Referrer-Policy;
+    proxy_hide_header Content-Security-Policy;
+
+    error_page 429 @limited;
+    error_page 502 504 @unavailable;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+    location = / {
+        if ($http_host != $public_host) {
+            return 302 ${SSHM_WEB_PUBLIC_URL};
+        }
+        try_files /index.html =404;
+    }
+    location / {
+        try_files $uri =404;
+    }
+
+    location ~ ^/api/(cli/)?vms/(check|[^/]+/terminal)$ {
+        # Longer than the two hours a browser terminal may stay open.
+        proxy_read_timeout 7500s;
+        proxy_send_timeout 7500s;
+        proxy_pass $gateway;
+    }
+    location ~ ^/api/(login|cli/login|signup|account/password)$ {
+        limit_req zone=login burst=10 nodelay;
+        proxy_pass $was;
+    }
+    location /api/ {
+        proxy_pass $was;
+    }
+
+    location @limited {
+        default_type application/json;
+        return 429 '{"error":"요청이 너무 많습니다. 잠시 후 다시 시도하세요"}';
+    }
+    location @unavailable {
+        default_type application/json;
+        return 503 '{"error":"서버가 준비 중입니다. 잠시 후 다시 시도하세요"}';
+    }
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -30,6 +31,7 @@ type registeredUser struct {
 }
 
 type userStore struct {
+	db   *cluster // nil when accounts are kept in the local file
 	mu   sync.RWMutex
 	path string
 	data map[string]registeredUser
@@ -60,17 +62,32 @@ func openUsers(path string) (*userStore, error) {
 	return store, nil
 }
 
-func (s *userStore) find(name string) (registeredUser, bool) {
+func (s *userStore) find(name string) (registeredUser, bool, error) {
 	if s == nil {
-		return registeredUser{}, false
+		return registeredUser{}, false, nil
+	}
+	if s.db != nil {
+		found, err := s.db.users("WHERE username = $1", name)
+		if err != nil || len(found) == 0 {
+			return registeredUser{}, false, err
+		}
+		return found[0], true, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	user, ok := s.data[name]
-	return user, ok
+	return user, ok, nil
 }
 
-func (s *userStore) list() []userProfile {
+func (s *userStore) list() ([]userProfile, error) {
+	if s.db != nil {
+		records, err := s.db.users("ORDER BY username")
+		users := make([]userProfile, 0, len(records))
+		for _, user := range records {
+			users = append(users, user.userProfile)
+		}
+		return users, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	users := make([]userProfile, 0, len(s.data))
@@ -78,10 +95,13 @@ func (s *userStore) list() []userProfile {
 		users = append(users, user.userProfile)
 	}
 	slices.SortFunc(users, func(a, b userProfile) int { return strings.Compare(a.Username, b.Username) })
-	return users
+	return users, nil
 }
 
 func (s *userStore) register(user registeredUser) error {
+	if s.db != nil {
+		return s.db.insertUser(user)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.data[user.Username]; exists {
@@ -90,41 +110,61 @@ func (s *userStore) register(user registeredUser) error {
 	return s.saveLocked(user)
 }
 
-func (s *userStore) updateGrants(name string, ids []string, spaces *[]string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	user, ok := s.data[name]
-	if !ok {
-		return false, errUserNotFound
-	}
-	removed := slices.ContainsFunc(user.VMIDs, func(id string) bool { return !slices.Contains(ids, id) })
-	if spaces != nil {
-		removed = removed || slices.ContainsFunc(user.Workspaces, func(name string) bool { return !slices.Contains(*spaces, name) })
-		user.Workspaces = *spaces
-	}
-	user.VMIDs = ids
-	return removed, s.saveLocked(user)
+func (s *userStore) updateGrants(name string, ids []string, spaces *[]string) (removed bool, err error) {
+	err = s.change(name, func(user *registeredUser) {
+		removed = slices.ContainsFunc(user.VMIDs, func(id string) bool { return !slices.Contains(ids, id) })
+		if spaces != nil {
+			removed = removed || slices.ContainsFunc(user.Workspaces, func(name string) bool { return !slices.Contains(*spaces, name) })
+			user.Workspaces = *spaces
+		}
+		user.VMIDs = ids
+	})
+	return removed, err
 }
 
 func (s *userStore) updateHash(name, hash string) error {
+	return s.change(name, func(user *registeredUser) { user.Hash = hash })
+}
+
+func (s *userStore) change(name string, change func(*registeredUser)) error {
+	if s.db != nil {
+		return s.db.changeUser(name, change)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, ok := s.data[name]
 	if !ok {
 		return errUserNotFound
 	}
-	user.Hash = hash
+	change(&user)
 	return s.saveLocked(user)
 }
 
-func (s *userStore) saveLocked(user registeredUser) error {
-	users := make([]registeredUser, 0, len(s.data)+1)
-	for name, item := range s.data {
-		if name != user.Username {
-			users = append(users, item)
-		}
+func (s *userStore) delete(name string) error {
+	if s.db != nil {
+		return s.db.deleteUser(name)
 	}
-	users = append(users, user)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[name]; !ok {
+		return errUserNotFound
+	}
+	next := maps.Clone(s.data)
+	delete(next, name)
+	return s.writeLocked(next)
+}
+
+func (s *userStore) saveLocked(user registeredUser) error {
+	next := maps.Clone(s.data)
+	next[user.Username] = user
+	return s.writeLocked(next)
+}
+
+func (s *userStore) writeLocked(next map[string]registeredUser) error {
+	users := slices.Collect(maps.Values(next))
+	if users == nil {
+		users = []registeredUser{}
+	}
 	slices.SortFunc(users, func(a, b registeredUser) int { return strings.Compare(a.Username, b.Username) })
 	data, err := json.MarshalIndent(users, "", "  ")
 	if err != nil {
@@ -133,7 +173,7 @@ func (s *userStore) saveLocked(user registeredUser) error {
 	if err := infra.WriteAtomic(s.path, append(data, '\n'), 0600); err != nil {
 		return err
 	}
-	s.data[user.Username] = user
+	s.data = next
 	return nil
 }
 
@@ -180,15 +220,23 @@ func (a *app) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.loginMu.Unlock()
-	if a.admin.Username == "" || a.users == nil {
+	admin, err := a.currentAdmin()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if admin.Username == "" || a.users == nil {
 		writeError(w, http.StatusConflict, "관리자 초기 설정이 필요합니다")
 		return
 	}
-	if strings.EqualFold(a.admin.Username, user.Username) {
+	if strings.EqualFold(admin.Username, user.Username) {
 		writeError(w, http.StatusConflict, errDuplicateUser.Error())
 		return
 	}
-	if _, exists := a.users.find(user.Username); exists {
+	if _, exists, err := a.users.find(user.Username); err != nil {
+		writeStoreError(w, err)
+		return
+	} else if exists {
 		writeError(w, http.StatusConflict, errDuplicateUser.Error())
 		return
 	}
@@ -209,7 +257,12 @@ func (a *app) signup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) listUsers(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, a.users.list())
+	users, err := a.users.list()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, users)
 }
 
 func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +273,12 @@ func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	knownSpaces := make(map[string]bool)
 	known := make(map[string]bool)
-	for _, vm := range a.store.List() {
+	vms, err := a.store.List()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	for _, vm := range vms {
 		knownSpaces[workspaceName(vm)] = true
 		known[vm.ID] = true
 	}
@@ -251,8 +309,35 @@ func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 	default:
 		if removed {
-			a.revokeUserSessions(name)
+			if err := a.revokeUserSessions(name); err != nil {
+				writeStoreError(w, err)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// deleteUser also removes the personal SSH credentials, which a later account with the same name must not inherit.
+func (a *app) deleteUser(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("username")
+	_, exists, err := a.users.find(name)
+	if err == nil && !exists {
+		writeError(w, http.StatusNotFound, errUserNotFound.Error())
+		return
+	}
+	if err == nil {
+		err = a.users.delete(name)
+	}
+	if err == nil {
+		err = a.revokeUserSessions(name)
+	}
+	if err == nil {
+		err = a.deletePersonal(name)
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

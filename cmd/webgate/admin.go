@@ -93,7 +93,7 @@ func matchesPassword(hash string, password []byte) bool {
 	return len(password) <= 72 && bcrypt.CompareHashAndPassword([]byte(hash), password) == nil
 }
 
-func saveAdmin(path, username string, password []byte) (adminCredentials, error) {
+func newAdmin(username string, password []byte) (adminCredentials, error) {
 	if !validUsername.MatchString(username) {
 		return adminCredentials{}, errAdminUsername
 	}
@@ -101,7 +101,14 @@ func saveAdmin(path, username string, password []byte) (adminCredentials, error)
 	if err != nil {
 		return adminCredentials{}, err
 	}
-	admin := adminCredentials{Username: username, Hash: hash}
+	return adminCredentials{Username: username, Hash: hash}, nil
+}
+
+func saveAdmin(path, username string, password []byte) (adminCredentials, error) {
+	admin, err := newAdmin(username, password)
+	if err != nil {
+		return adminCredentials{}, err
+	}
 	data, err := json.MarshalIndent(admin, "", "  ")
 	if err != nil {
 		return adminCredentials{}, err
@@ -120,11 +127,19 @@ func setAdmin(args []string) error {
 	if len(args) == 1 {
 		username = args[0]
 	}
-	users, err := openUsers(filepath.Join(filepath.Dir(adminPath()), "users.json"))
+	shared, err := connectCluster()
 	if err != nil {
 		return err
 	}
-	if _, exists := users.find(strings.ToLower(username)); exists {
+	users := &userStore{db: shared}
+	if shared != nil {
+		defer shared.close()
+	} else if users, err = openUsers(filepath.Join(filepath.Dir(adminPath()), "users.json")); err != nil {
+		return err
+	}
+	if _, exists, err := users.find(strings.ToLower(username)); err != nil {
+		return err
+	} else if exists {
 		return errDuplicateUser
 	}
 	password, err := infra.PromptPassword("새 관리자 비밀번호")
@@ -140,6 +155,19 @@ func setAdmin(args []string) error {
 	if string(password) != string(confirm) {
 		return errors.New("입력한 비밀번호가 일치하지 않습니다")
 	}
+	if shared != nil {
+		admin, err := newAdmin(username, password)
+		if err == nil {
+			err = shared.saveAdmin(admin)
+		}
+		if err == nil {
+			err = shared.revokeUser("")
+		}
+		if err == nil {
+			fmt.Printf("관리자 계정 %s을(를) 저장했습니다.\n", username)
+		}
+		return err
+	}
 	if _, err := saveAdmin(adminPath(), username, password); err != nil {
 		return err
 	}
@@ -147,7 +175,7 @@ func setAdmin(args []string) error {
 	return nil
 }
 
-func (a *app) authenticate(w http.ResponseWriter, r *http.Request, onSuccess func(string)) {
+func (a *app) authenticate(w http.ResponseWriter, r *http.Request, onSuccess func(user string, epoch int64)) {
 	var input struct {
 		Username string
 		Password string
@@ -161,43 +189,87 @@ func (a *app) authenticate(w http.ResponseWriter, r *http.Request, onSuccess fun
 		return
 	}
 	defer a.loginMu.Unlock()
-	if a.admin.Username == "" {
+	name := strings.ToLower(strings.TrimSpace(input.Username))
+	adminEpoch, err := a.sessionEpoch("")
+	var userEpoch int64
+	if err == nil {
+		userEpoch, err = a.sessionEpoch(name)
+	}
+	var admin adminCredentials
+	if err == nil {
+		admin, err = a.currentAdmin()
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if admin.Username == "" {
 		writeError(w, http.StatusConflict, "먼저 관리자 계정을 등록하세요")
 		return
 	}
-	name := strings.ToLower(strings.TrimSpace(input.Username))
-	if strings.EqualFold(name, a.admin.Username) {
-		if a.verifyPassword(w, a.admin.Hash, input.Password) {
-			onSuccess("")
+	if strings.EqualFold(name, admin.Username) {
+		if a.verifyPassword(w, name, admin.Hash, input.Password) {
+			onSuccess("", adminEpoch)
 		}
 		return
 	}
-	user, _ := a.users.find(name)
-	if a.verifyPassword(w, user.Hash, input.Password) {
-		onSuccess(name)
+	user, _, err := a.users.find(name)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if a.verifyPassword(w, name, user.Hash, input.Password) {
+		onSuccess(name, userEpoch)
 	}
 }
 
 // verifyPassword requires loginMu, which also serializes password changes and session creation.
-func (a *app) verifyPassword(w http.ResponseWriter, hash, value string) bool {
-	if time.Now().Before(a.retryAfter) {
+func (a *app) verifyPassword(w http.ResponseWriter, account, hash, value string) bool {
+	account = strings.ToLower(account)
+	locked := time.Now().Before(a.retryAfter)
+	if a.cluster != nil {
+		var err error
+		if locked, err = a.cluster.loginLocked(account); err != nil {
+			writeStoreError(w, err)
+			return false
+		}
+	}
+	if locked {
 		w.Header().Set("Retry-After", "10")
 		writeError(w, http.StatusTooManyRequests, "로그인이 여러 번 실패했습니다. 잠시 후 다시 시도하세요")
 		return false
 	}
 	password := []byte(value)
 	defer clear(password)
-	if matchesPassword(hash, password) {
+	matched := matchesPassword(hash, password)
+	if a.cluster != nil {
+		record := a.cluster.loginFailed
+		if matched {
+			record = a.cluster.loginSucceeded
+		}
+		if err := record(account); err != nil {
+			writeStoreError(w, err)
+			return false
+		}
+	} else if matched {
 		a.failures = 0
-		return true
-	}
-	a.failures++
-	if a.failures >= 5 {
+	} else if a.failures++; a.failures >= 5 {
 		a.retryAfter = time.Now().Add(10 * time.Second)
 		a.failures = 0
 	}
+	if matched {
+		return true
+	}
 	writeError(w, http.StatusUnauthorized, "아이디 또는 비밀번호를 확인하세요")
 	return false
+}
+
+// currentAdmin requires loginMu.
+func (a *app) currentAdmin() (adminCredentials, error) {
+	if a.cluster != nil {
+		return a.cluster.admin()
+	}
+	return a.admin, nil
 }
 
 func (a *app) canWebSetup(r *http.Request) bool {
@@ -209,8 +281,13 @@ func (a *app) canWebSetup(r *http.Request) bool {
 
 func (a *app) setupStatus(w http.ResponseWriter, r *http.Request) {
 	a.loginMu.Lock()
-	required := a.admin.Username == ""
+	admin, err := a.currentAdmin()
 	a.loginMu.Unlock()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	required := admin.Username == ""
 	writeJSON(w, http.StatusOK, map[string]bool{"required": required, "available": required && a.canWebSetup(r)})
 }
 
@@ -226,12 +303,20 @@ func (a *app) setupAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
-	if a.admin.Username != "" {
+	if admin, err := a.currentAdmin(); err != nil {
+		writeStoreError(w, err)
+		return
+	} else if admin.Username != "" {
 		writeError(w, http.StatusConflict, "관리자 계정이 이미 등록되어 있습니다")
 		return
 	}
+	epoch, err := a.sessionEpoch("")
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if a.replaceAdmin(w, strings.TrimSpace(input.Username), input.Password) {
-		a.startWebSession(w, r, "")
+		a.startWebSession(w, r, "", epoch)
 	}
 }
 
@@ -245,13 +330,22 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	defer a.loginMu.Unlock()
 	name := requestPrincipal(r).user
 	if name == "" {
-		if !a.verifyPassword(w, a.admin.Hash, input.CurrentPassword) ||
-			!a.replaceAdmin(w, a.admin.Username, input.NewPassword) {
+		admin, err := a.currentAdmin()
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if !a.verifyPassword(w, admin.Username, admin.Hash, input.CurrentPassword) ||
+			!a.replaceAdmin(w, admin.Username, input.NewPassword) {
 			return
 		}
 	} else {
-		user, ok := a.users.find(name)
-		if !ok || !a.verifyPassword(w, user.Hash, input.CurrentPassword) {
+		user, ok, err := a.users.find(name)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if !ok || !a.verifyPassword(w, name, user.Hash, input.CurrentPassword) {
 			return
 		}
 		password := []byte(input.NewPassword)
@@ -269,14 +363,28 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a.revokeUserSessions(name)
-	a.startWebSession(w, r, name)
+	err := a.revokeUserSessions(name)
+	var epoch int64
+	if err == nil {
+		epoch, err = a.sessionEpoch(name)
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	a.startWebSession(w, r, name, epoch)
 }
 
 func (a *app) replaceAdmin(w http.ResponseWriter, name, value string) bool {
 	password := []byte(value)
 	defer clear(password)
-	admin, err := saveAdmin(a.adminFile, name, password)
+	var admin adminCredentials
+	var err error
+	if a.cluster == nil {
+		admin, err = saveAdmin(a.adminFile, name, password)
+	} else if admin, err = newAdmin(name, password); err == nil {
+		err = a.cluster.saveAdmin(admin)
+	}
 	if errors.Is(err, errAdminUsername) || errors.Is(err, errAdminPassword) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
