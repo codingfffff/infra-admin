@@ -36,14 +36,14 @@ type VM struct {
 	Port       int      `json:"port"`
 	Username   string   `json:"username"`
 	Auth       string   `json:"auth,omitempty"` // empty for a password, or AuthKey
-	Group      string   `json:"group"`
-	Env        string   `json:"env,omitempty"` // empty, dev, stg or prd
+	Env        string   `json:"env,omitempty"`  // empty, dev, stg or prd
 	Tags       []string `json:"tags"`
 	HostsIP    string   `json:"hostsIp"`
 	Jump       string   `json:"jump,omitempty"` // ID of the VM that SSH connections go through
 	SkipHosts  bool     `json:"skipHosts,omitempty"`
 }
 
+// Host is one hosts entry. Its group is the VM's project, under the name that older CLIs and saved hosts files use.
 type Host struct {
 	Alias string `json:"alias"`
 	Group string `json:"group"`
@@ -56,12 +56,20 @@ var (
 	ErrNotFound       = errors.New("VM을 찾을 수 없습니다")
 	ErrConflict       = errors.New("이미 사용 중인 VM 별칭입니다")
 	ErrJumpInUse      = errors.New("다른 서버가 점프 호스트로 사용하고 있습니다. 그 서버의 점프 호스트를 먼저 바꾸세요")
-	ErrGroupNotFound  = errors.New("VM 그룹을 찾을 수 없습니다")
-	ErrGroupConflict  = errors.New("이미 사용 중인 VM 그룹 이름입니다")
 	ErrHostKeyChanged = errors.New("이전에 연결한 SSH 서버의 키와 일치하지 않습니다")
 )
 
-const ungrouped = "미분류"
+// DefaultProject holds the VMs saved without a project.
+const DefaultProject = "기본"
+
+func (v VM) Project() string {
+	if v.Workspace == "" {
+		return DefaultProject
+	}
+	return v.Workspace
+}
+
+const maxTags = 12
 
 // EnvLabel names a VM's environment, or returns nothing when it is not set or unknown.
 func EnvLabel(env string) string {
@@ -126,11 +134,7 @@ func (v VM) Validate() (VM, error) {
 	v.Alias = strings.ToLower(strings.TrimSpace(v.Alias))
 	v.Address = strings.ToLower(strings.TrimSpace(v.Address))
 	v.Username = strings.TrimSpace(v.Username)
-	v.Group = strings.TrimSpace(v.Group)
 	v.HostsIP = strings.TrimSpace(v.HostsIP)
-	if v.Group == "" {
-		v.Group = ungrouped
-	}
 	if !validAlias(v.Alias) {
 		return v, errors.New("VM 별칭은 영문, 숫자, 하이픈으로 입력하세요")
 	}
@@ -152,8 +156,8 @@ func (v VM) Validate() (VM, error) {
 	if v.HostsIP != "" && net.ParseIP(v.HostsIP) == nil {
 		return v, errors.New("hosts용 IP 주소를 확인하세요")
 	}
-	if !validLabel(v.Group) || len(v.Tags) > 12 {
-		return v, errors.New("그룹 이름과 태그 수(최대 12개)를 확인하세요")
+	if len(v.Tags) > maxTags {
+		return v, errors.New("태그는 최대 12개까지 저장할 수 있습니다")
 	}
 	tags := make([]string, 0, len(v.Tags))
 	for _, tag := range v.Tags {
@@ -177,7 +181,7 @@ func (v VM) Host() (Host, bool) {
 	if ip == "" && net.ParseIP(v.Address) != nil {
 		ip = v.Address
 	}
-	return Host{Alias: v.Alias, Group: v.Group, IP: ip}, ip != ""
+	return Host{Alias: v.Alias, Group: v.Project(), IP: ip}, ip != ""
 }
 
 func RandomToken(size int) (string, error) {
@@ -218,11 +222,12 @@ type Inventory struct {
 
 type InventoryData struct {
 	VMs    []Record `json:"vms"`
-	Groups []string `json:"groups"`
+	Groups []string `json:"groups,omitempty"` // only in data of earlier versions, see groups.go
 }
 
 type Record struct {
 	VM
+	Group             string `json:"group,omitempty"` // only in data of earlier versions, see groups.go
 	HostKey           string `json:"hostKey,omitempty"`
 	EncryptedPassword []byte `json:"encryptedPassword"`
 }
@@ -271,11 +276,6 @@ func OpenInventory(path, keyPath string) (*Inventory, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("VM 인벤토리 읽기: %w", err)
-		}
-		for _, vm := range inventory.VMs {
-			if vm.Group != "" && vm.Group != ungrouped && !slices.Contains(inventory.Groups, vm.Group) {
-				inventory.Groups = append(inventory.Groups, vm.Group)
-			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -340,7 +340,7 @@ func (s *Inventory) ImportFrom(source *Inventory) error {
 	}
 	return s.update(func(data *InventoryData) error {
 		if len(data.VMs) != 0 || len(data.Groups) != 0 {
-			return errors.New("이미 등록된 VM 또는 그룹이 있어 가져올 수 없습니다")
+			return errors.New("이미 등록된 VM이 있어 가져올 수 없습니다")
 		}
 		for _, item := range from.VMs {
 			password, err := source.decryptPassword(item)
@@ -523,16 +523,9 @@ func (s *Inventory) put(id string, vm VM, password []byte, checkJump func(Invent
 		} else {
 			data.VMs[index] = item
 		}
-		data.addGroup(vm.Group)
 		return nil
 	})
 	return vm, err
-}
-
-func (d *InventoryData) addGroup(name string) {
-	if name != ungrouped && !slices.Contains(d.Groups, name) {
-		d.Groups = append(d.Groups, name)
-	}
 }
 
 // Edit changes how several VMs are described, all or none. It never changes their address or login.
@@ -555,7 +548,6 @@ func (s *Inventory) Edit(ids []string, change func(*VM) error) error {
 			next.ID, next.Alias, next.Address, next.Port = before.ID, before.Alias, before.Address, before.Port
 			next.Username, next.Auth, next.Jump, next.VPNAddress = before.Username, before.Auth, before.Jump, before.VPNAddress
 			data.VMs[index].VM = next
-			data.addGroup(next.Group)
 		}
 		return nil
 	})

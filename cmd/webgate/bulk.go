@@ -16,7 +16,6 @@ func (a *app) editVMs(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		IDs        []string `json:"ids"`
 		Workspace  *string  `json:"workspace"`
-		Group      *string  `json:"group"`
 		Env        *string  `json:"env"`
 		Owner      *string  `json:"owner"`
 		AddTags    []string `json:"addTags"`
@@ -32,7 +31,7 @@ func (a *app) editVMs(w http.ResponseWriter, r *http.Request) {
 	for _, field := range []struct {
 		name string
 		set  bool
-	}{{"프로젝트", input.Workspace != nil}, {"그룹", input.Group != nil}, {"환경", input.Env != nil}, {"담당자", input.Owner != nil},
+	}{{"프로젝트", input.Workspace != nil}, {"환경", input.Env != nil}, {"담당자", input.Owner != nil},
 		{"태그", len(input.AddTags)+len(input.RemoveTags) > 0}} {
 		if field.set {
 			fields = append(fields, field.name)
@@ -66,7 +65,7 @@ func (a *app) editVMs(w http.ResponseWriter, r *http.Request) {
 		for _, field := range []struct {
 			target *string
 			value  *string
-		}{{&vm.Workspace, input.Workspace}, {&vm.Group, input.Group}, {&vm.Env, input.Env}, {&vm.Owner, input.Owner}} {
+		}{{&vm.Workspace, input.Workspace}, {&vm.Env, input.Env}, {&vm.Owner, input.Owner}} {
 			if field.value != nil {
 				*field.target = *field.value
 			}

@@ -148,7 +148,7 @@ func TestSavedPasswordSSH(t *testing.T) {
 	cookie := login.Cookies()[0]
 	hostKey, address, port := testssh.StartPassword(t, "testuser", vmPassword)
 	registration := map[string]any{"alias": "dev-api-01", "address": address, "port": port, "username": "testuser",
-		"group": "개발", "tags": []string{"api"}}
+		"workspace": "개발", "tags": []string{"api"}}
 	withoutPassword, _ := request("POST", "/api/vms", registration, cookie)
 	if withoutPassword.StatusCode != http.StatusBadRequest {
 		t.Fatalf("registration without password status = %d", withoutPassword.StatusCode)
@@ -185,7 +185,7 @@ func TestSavedPasswordSSH(t *testing.T) {
 	}
 	clear(password)
 	delete(registration, "sshPassword")
-	registration["group"] = "운영"
+	registration["workspace"] = "운영"
 	updated, updatedBody := request("PUT", "/api/vms/"+vm.ID, registration, cookie)
 	if updated.StatusCode != http.StatusOK {
 		t.Fatalf("metadata update = %d: %s", updated.StatusCode, updatedBody)
@@ -200,7 +200,7 @@ func TestSavedPasswordSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	vms, err := cli.VMs(context.Background())
-	if err != nil || len(vms) != 1 || vms[0].Group != "운영" {
+	if err != nil || len(vms) != 1 || vms[0].Workspace != "운영" {
 		t.Fatalf("managed CLI inventory: %v", err)
 	}
 	if localVMs, err := local.VMs(context.Background()); err != nil || len(localVMs) != 1 {

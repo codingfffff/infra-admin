@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,11 +44,11 @@ func TestCluster(t *testing.T) {
 		return &app{cluster: c, role: role, terminals: make(chan struct{}, 8)}
 	}
 	api, gateway := open(roleAPI), open(roleGateway)
-	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests, server_uses, shortcuts, alert_channels, incidents")
+	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests, server_uses, shortcuts, commands, alert_channels, incidents")
 	must(err)
 	must(api.cluster.redis.FlushDB(ctx).Err())
 	// A database created before SSH keys and the audit log is upgraded at startup.
-	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth, DROP COLUMN env, DROP COLUMN jump; DROP TABLE audit, projects, join_requests, server_uses, shortcuts, alert_channels, incidents;
+	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth, DROP COLUMN env, DROP COLUMN jump; DROP TABLE audit, projects, join_requests, server_uses, shortcuts, commands, alert_channels, incidents;
 		ALTER TABLE users DROP COLUMN memberships, DROP COLUMN is_admin, DROP COLUMN disabled, DROP COLUMN must_change, DROP COLUMN last_login;
 		INSERT INTO users (username, name, phone, organization, password_hash, workspaces) VALUES ('old', '이름', '', '', 'x', '{개발,운영}')`)
 	must(err)
@@ -70,9 +71,10 @@ func TestCluster(t *testing.T) {
 	oldKey := filepath.Join(old, "ssh.key")
 	files, err := infra.OpenInventory(filepath.Join(old, "vms.json"), oldKey)
 	must(err)
-	vm, err := files.Put("", infra.VM{Alias: "db", Address: address, Port: port, Username: "testuser", Group: "개발", Env: "prd"}, []byte(sshPassword))
+	vm, err := files.Put("", infra.VM{Alias: "db", Address: address, Port: port, Username: "testuser", Env: "prd"}, []byte(sshPassword))
 	must(err)
-	_, err = files.PutGroup("", "예비")
+	giveGroups(t, filepath.Join(old, "vms.json"), map[string]string{"db": "개발팀"}, "개발팀", "예비")
+	files, err = infra.OpenInventory(filepath.Join(old, "vms.json"), oldKey)
 	must(err)
 	_, err = saveAdmin(filepath.Join(old, "admin.json"), "admin", []byte("admin-password"))
 	must(err)
@@ -109,7 +111,7 @@ func TestCluster(t *testing.T) {
 	// The same split as deploy/nginx.conf.template.
 	apiHandler, gatewayHandler := api.routes(), gateway.routes()
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/terminal") || strings.HasSuffix(r.URL.Path, "/check") {
+		if slices.ContainsFunc([]string{"/terminal", "/check", "/status", "/files", "/files/content"}, func(end string) bool { return strings.HasSuffix(r.URL.Path, end) }) {
 			gatewayHandler.ServeHTTP(w, r)
 		} else {
 			apiHandler.ServeHTTP(w, r)
@@ -184,8 +186,21 @@ func TestCluster(t *testing.T) {
 	const grants = "/api/admin/users/tester/vms"
 	allow := `{"vmIds":["` + vm.ID + `"]}`
 	_, admin := call("POST", "/api/login", adminLogin, nil, 204)
-	if groups, _ := call("GET", "/api/groups", "", admin, 200); strings.TrimSpace(groups) != `["개발","예비"]` {
-		t.Fatalf("imported groups: %s", groups)
+	if found, err := gateway.allProjects(); err != nil || !slices.ContainsFunc(found, func(p projectView) bool { return p.Name == "예비" }) {
+		t.Fatalf("an empty group did not become a project: %+v %v", found, err)
+	}
+	if vms, _ := call("GET", "/api/vms", "", admin, 200); !strings.Contains(vms, `"workspace":"개발팀"`) || !strings.Contains(vms, `"group":"개발팀"`) {
+		t.Fatalf("imported group: %s", vms)
+	}
+	// Groups saved in the database by an earlier version are converted too.
+	_, err = api.cluster.db.Exec(ctx, `UPDATE vms SET workspace = '', group_name = '운영팀'; INSERT INTO vm_groups (scope, name, position) VALUES ('shared', '운영팀', 0), ('shared', '개발팀', 1)`)
+	must(err)
+	must(api.adoptGroups())
+	if _, found, err := api.store.FormerGroups(); found || err != nil {
+		t.Fatalf("groups are left: %v %v", found, err)
+	}
+	if vms, err := gateway.store.List(); err != nil || vms[0].Workspace != "운영팀" {
+		t.Fatalf("converted group: %+v %v", vms, err)
 	}
 	call("GET", "/api/vms/"+vm.ID+"/terminal", "", nil, 401)
 	call("POST", "/api/signup", member, nil, 201)
@@ -295,6 +310,7 @@ func TestCluster(t *testing.T) {
 	testCLIApproval(t, web.URL, admin)
 	testProjects(t, web.URL, api, gateway)
 	testOperations(t, web.URL, gateway)
+	testFiles(t, web.URL, gateway)
 
 	// A key stored by the api service is used by the gateway.
 	signer, private := testssh.Key(t)

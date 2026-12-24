@@ -186,7 +186,13 @@ func (c Client) CheckVMs(ctx context.Context, start bool) (ConnectionReport, err
 	return report, err
 }
 
+const statusTimeout = 25 * time.Second // The server allows a VM 20 seconds.
+
 func (c Client) request(ctx context.Context, method, route string, data []byte, out any) error {
+	return c.requestWithin(ctx, requestClient.Timeout, method, route, data, out)
+}
+
+func (c Client) requestWithin(ctx context.Context, limit time.Duration, method, route string, data []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.URL+route, bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -197,10 +203,11 @@ func (c Client) request(ctx context.Context, method, route string, data []byte, 
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
-	client := requestClient
+	client := *requestClient
 	if req.URL.Scheme == "http" {
-		client = localHTTP
+		client = *localHTTP
 	}
+	client.Timeout = limit
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

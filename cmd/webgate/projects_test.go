@@ -49,6 +49,7 @@ func TestProjects(t *testing.T) {
 	defer web.Close()
 	testProjects(t, web.URL, a, a)
 	testOperations(t, web.URL, a)
+	testFiles(t, web.URL, a)
 	var alerts alertStore
 	if err := alerts.load(filepath.Join(dir, "alerts.json")); err != nil || len(alerts.data.Incidents) != 2 {
 		t.Fatalf("incidents were not saved: %+v %v", alerts.data, err)
@@ -172,7 +173,7 @@ func testProjects(t *testing.T, origin string, api, gateway *app) {
 	call("DELETE", "/api/vms/"+secret, "", lead, 403)
 	call("DELETE", "/api/vms/"+secret+"/host-key", "", lead, 403)
 	call("DELETE", "/api/vms/"+extra, "", lead, 204)
-	for _, path := range []string{"/api/admin/users", "/api/audit", "/api/activity", "/api/groups", "/api/hosts/document"} {
+	for _, path := range []string{"/api/admin/users", "/api/audit", "/api/activity", "/api/hosts/document"} {
 		call("GET", path, "", lead, 403)
 	}
 

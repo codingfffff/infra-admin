@@ -337,9 +337,10 @@ func (a *app) deleteUser(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = a.uses.forgetUser(name)
 	}
-	if err == nil { // A later account with the same name must not inherit a request either.
+	if err == nil { // A later account with the same name must not inherit a request or saved commands either.
 		err = a.projects.update(func(data *projectData) error {
 			data.Requests = slices.DeleteFunc(data.Requests, func(q joinRequest) bool { return q.Username == name && q.Status == "pending" })
+			data.Commands = slices.DeleteFunc(data.Commands, func(c savedCommand) bool { return c.Mine && c.User == name })
 			return nil
 		})
 	}

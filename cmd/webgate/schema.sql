@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS shortcuts (
   description text NOT NULL
 );
 
+-- One-line commands for the terminal. A personal one (mine) is only for username, an empty project covers everyone.
+CREATE TABLE IF NOT EXISTS commands (
+  id       text PRIMARY KEY,
+  mine     boolean NOT NULL,
+  username text NOT NULL,
+  project  text NOT NULL,
+  name     text NOT NULL,
+  command  text NOT NULL
+);
+
 -- scope is 'shared' for the VM list and 'personal' for per-user SSH credentials.
 CREATE TABLE IF NOT EXISTS vms (
   id                 text PRIMARY KEY,
@@ -89,6 +99,7 @@ CREATE TABLE IF NOT EXISTS server_uses (
 );
 CREATE INDEX IF NOT EXISTS server_uses_vm ON server_uses (vm_id);
 
+-- Groups of earlier versions, here and in vms.group_name. The api service turns them into projects.
 CREATE TABLE IF NOT EXISTS vm_groups (
   scope    text NOT NULL,
   name     text NOT NULL,

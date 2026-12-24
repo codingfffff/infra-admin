@@ -128,7 +128,7 @@ func (m Model) managedTabs() string {
 		if index == 0 {
 			label = "전체"
 		} else if label == "전체" {
-			label = "전체 (그룹)"
+			label = "전체 (프로젝트)"
 		}
 		label = ansi.Truncate(label, max(4, width-13), "…")
 		if index == active {

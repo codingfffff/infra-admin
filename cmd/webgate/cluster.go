@@ -265,7 +265,14 @@ func loadProjects(ctx context.Context, q querier) (projectData, error) {
 	if err != nil {
 		return data, err
 	}
-	data.Shortcuts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[shortcut])
+	if data.Shortcuts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[shortcut]); err != nil {
+		return data, err
+	}
+	rows, err = q.Query(ctx, "SELECT id, mine, username, project, name, command FROM commands")
+	if err != nil {
+		return data, err
+	}
+	data.Commands, err = pgx.CollectRows(rows, pgx.RowToStructByPos[savedCommand])
 	return data, err
 }
 
@@ -282,6 +289,7 @@ func (c *cluster) updateProjects(change func(*projectData) error) error {
 		batch.Queue("DELETE FROM projects")
 		batch.Queue("DELETE FROM join_requests")
 		batch.Queue("DELETE FROM shortcuts")
+		batch.Queue("DELETE FROM commands")
 		for _, p := range data.Projects {
 			batch.Queue("INSERT INTO projects (name, description, accepting) VALUES ($1, $2, $3)", p.Name, p.Description, p.Accepting)
 		}
@@ -293,6 +301,10 @@ func (c *cluster) updateProjects(change func(*projectData) error) error {
 		for _, s := range data.Shortcuts {
 			batch.Queue("INSERT INTO shortcuts (id, project, name, url, description) VALUES ($1, $2, $3, $4, $5)",
 				s.ID, s.Project, s.Name, s.URL, s.Description)
+		}
+		for _, c := range data.Commands {
+			batch.Queue("INSERT INTO commands (id, mine, username, project, name, command) VALUES ($1, $2, $3, $4, $5, $6)",
+				c.ID, c.Mine, c.User, c.Project, c.Name, c.Command)
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	})

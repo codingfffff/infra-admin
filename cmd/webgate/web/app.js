@@ -12,11 +12,10 @@ const checkAdvice = {
 let activityEvents = [];
 let auditEntries = [];
 const byId = id => document.getElementById(id);
-const state = { vms: [], groups: [], group: '', editId: '', selected: '', user: '', checks: null, document: null, role: '', users: [], projects: [], requests: [], shortcuts: [], incidents: [], channels: [], bulk: null, uses: new Map(), project: '', me: '', mustChange: false };
+const state = { vms: [], space: '', commands: [], editId: '', selected: '', user: '', checks: null, document: null, role: '', users: [], projects: [], requests: [], shortcuts: [], incidents: [], channels: [], bulk: null, uses: new Map(), project: '', me: '', mustChange: false };
 const envNames = { dev: '개발', stg: '스테이징', prd: '운영' };
 const defaultProject = '기본';
 const projectOf = vm => vm.workspace || defaultProject;
-const ungrouped = '미분류';
 const loginForm = byId('login-form');
 const setupForm = byId('setup-form');
 const signupForm = byId('signup-form');
@@ -27,10 +26,6 @@ const vmDialog = byId('vm-dialog');
 const hostImportDialog = byId('host-import-dialog');
 const hostCandidates = byId('host-candidates');
 const hostImportNext = byId('host-import-next');
-const groupDialog = byId('group-dialog');
-const groupForm = byId('group-form');
-const groupManagement = byId('group-management');
-const manageGroups = byId('manage-groups');
 const tagFilter = byId('tag-filter');
 const search = byId('search');
 const hostsText = byId('hosts-text');
@@ -51,6 +46,10 @@ const alertDialog = byId('alert-dialog');
 const alertForm = byId('alert-form');
 const shortcutDialog = byId('shortcut-dialog');
 const shortcutForm = byId('shortcut-form');
+const filesDialog = byId('files-dialog');
+const commandsDialog = byId('commands-dialog');
+const commandDialog = byId('command-dialog');
+const commandForm = byId('command-form');
 
 const themes = { '': '테마: 자동', light: '테마: 밝게', dark: '테마: 어둡게' };
 function setTheme(name) {
@@ -117,7 +116,6 @@ function showLogin(message = '') {
   activityEvents=[];
   byId('activity-search').value='';byId('activity-channel').value='';byId('active-only').checked=false;
   byId('activity-rows').replaceChildren();
-  byId('space-filter').replaceChildren();
   byId('filter-failed').setAttribute('aria-pressed','false');
   byId('filter-favorite').setAttribute('aria-pressed','false');
   selectVM('');
@@ -126,7 +124,6 @@ function showLogin(message = '') {
   showMessage('login-reason', location.hash.startsWith('#cli=') ? 'CLI 로그인을 승인하려면 먼저 로그인하세요.' : '');
   if (vmDialog.open) vmDialog.close();
   if (hostImportDialog.open) hostImportDialog.close();
-  if (groupDialog.open) groupDialog.close();
   for (const item of [...terminals]) closeTerminal(item);
   auditEntries = [];
   byId('audit-rows').replaceChildren();
@@ -136,7 +133,8 @@ function showLogin(message = '') {
   passwordForm.reset();
   state.role = '';
   state.users = [];
-  state.groups = [];
+  state.space = '';
+  state.commands = [];
   state.projects = [];
   state.requests = [];
   state.shortcuts = [];
@@ -148,12 +146,12 @@ function showLogin(message = '') {
   state.project = '';
   accessSnapshot = '';
   if (projectDialog.open) projectDialog.close();
-  for (const dialog of [shortcutDialog, bulkDialog, alertDialog]) if (dialog.open) dialog.close();
+  stopUpload();
+  for (const dialog of [shortcutDialog, bulkDialog, alertDialog, filesDialog, commandDialog, commandsDialog]) if (dialog.open) dialog.close();
   byId('join-form').reset();
   byId('member-form').reset();
   hideTemporaryPassword();
-  for (const id of ['home-incidents', 'alert-channels', 'incident-rows', 'home-favorites', 'home-recent', 'home-shortcuts', 'project-shortcuts', 'home-projects', 'home-pending-list', 'project-list', 'member-rows', 'known-users', 'pending-list', 'my-requests', 'decided-list', 'user-projects']) byId(id).replaceChildren();
-  showGroupManagement(false);
+  for (const id of ['file-rows', 'uploads', 'command-list', 'home-incidents', 'alert-channels', 'incident-rows', 'home-favorites', 'home-recent', 'home-shortcuts', 'project-shortcuts', 'home-projects', 'home-pending-list', 'project-list', 'member-rows', 'known-users', 'pending-list', 'my-requests', 'decided-list', 'user-projects']) byId(id).replaceChildren();
   state.user = '';
   byId('user-list').replaceChildren();
   byId('user-name').textContent = '';
@@ -319,7 +317,6 @@ passwordForm.addEventListener('submit', async event => {
 byId('logout').addEventListener('click', async () => {
   try {
     await api('logout', { method: 'POST' });
-    state.group = '';
     state.document = null;
     search.value = '';
     tagFilter.value = '';
@@ -330,11 +327,11 @@ byId('logout').addEventListener('click', async () => {
 });
 
 async function refresh() {
-  const [vms, groups, uses] = await Promise.all([api('vms'), state.role === 'admin' ? api('groups') : [], api('account/servers')]);
+  const [vms, uses] = await Promise.all([api('vms'), api('account/servers')]);
   if (!state.role) return;
-  [state.vms, state.groups] = [vms, groups];
+  state.vms = vms;
   setUses(uses);
-  state.vms.sort((a, b) => a.group.localeCompare(b.group, 'ko') || a.alias.localeCompare(b.alias));
+  state.vms.sort((a, b) => projectOf(a).localeCompare(projectOf(b), 'ko') || a.alias.localeCompare(b.alias));
   showMessage('page-error', '');
   render();
 }
@@ -430,50 +427,21 @@ function renderHomeServers() {
 }
 
 function render() {
-  const spaces = byId('space-filter');
-  const chosen = spaces.value;
-  const names = [...new Set(state.vms.map(projectOf))].sort();
-  spaces.replaceChildren(new Option('모든 프로젝트', ''), ...names.map(name => new Option(name)));
-  spaces.value = names.includes(chosen) ? chosen : '';
-  const scoped = state.vms.filter(vm => !spaces.value || projectOf(vm) === spaces.value);
-  const counts = new Map((spaces.value ? [] : state.groups).map(group => [group, 0]));
-  const tags = new Set();
-  for (const vm of scoped) {
-    counts.set(vm.group, (counts.get(vm.group) || 0) + 1);
-    for (const tag of vm.tags) tags.add(tag);
-  }
-  if (!counts.has(state.group)) state.group = '';
-  const groups = byId('groups');
+  // Projects someone manages appear even without VMs, so a new one can be filled from here.
+  const counts = new Map((state.role ? managedProjects() : []).map(name => [name, 0]));
+  for (const vm of state.vms) counts.set(projectOf(vm), (counts.get(projectOf(vm)) || 0) + 1);
+  if (!counts.get(defaultProject)) counts.delete(defaultProject);
+  if (!counts.has(state.space)) state.space = '';
+  const scoped = state.vms.filter(vm => !state.space || projectOf(vm) === state.space);
+  const tags = new Set(scoped.flatMap(vm => vm.tags));
   const focused = document.activeElement?.dataset?.focus || '';
-  const sortedGroups = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'ko'));
-  groups.replaceChildren(...['', ...sortedGroups].map(group => {
-    const button = action('', () => { state.group = group; render(); });
-    button.append((group || '전체') + ' ', element('span', group ? counts.get(group) : scoped.length));
-    button.setAttribute('aria-pressed', String(group === state.group));
-    button.dataset.focus = 'group:' + group;
+  byId('spaces').replaceChildren(...['', ...[...counts.keys()].sort((a, b) => a.localeCompare(b, 'ko'))].map(name => {
+    const button = action('', () => { state.space = name; render(); });
+    button.append((name || '전체') + ' ', element('span', name ? counts.get(name) : state.vms.length));
+    button.setAttribute('aria-pressed', String(name === state.space));
+    button.dataset.focus = 'space:' + name;
     return button;
   }));
-  const options = byId('group-options');
-  const selectedGroup = options.value;
-  options.replaceChildren(new Option(ungrouped), ...[...new Set([...state.groups,...sortedGroups])].filter(group => group !== ungrouped).map(group => new Option(group)));
-  options.value = [...options.options].some(option=>option.value===selectedGroup) ? selectedGroup : ungrouped;
-  const managedGroups = sortedGroups.filter(group => state.groups.includes(group));
-  byId('group-rows').replaceChildren(...managedGroups.map(group => {
-    const row = element('tr');
-    const actions = element('td');
-    const edit = action('편집', () => openGroupEditor(group));
-    const remove = action('삭제', event => deleteGroup(group, event.currentTarget));
-    edit.setAttribute('aria-label', group + ' 그룹 편집');
-    remove.className = 'danger';
-    remove.setAttribute('aria-label', group + ' 그룹 삭제');
-    const buttons = element('div', '', 'row-actions');
-    buttons.append(edit, remove);
-    actions.append(buttons);
-    row.append(element('td', group), element('td', counts.get(group)), actions);
-    return row;
-  }));
-  byId('groups-table').hidden = managedGroups.length === 0;
-  byId('groups-empty').hidden = managedGroups.length !== 0;
   const currentTag = tagFilter.value;
   tagFilter.replaceChildren(new Option('모든 태그', ''), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));
   tagFilter.value = tags.has(currentTag) ? currentTag : '';
@@ -489,24 +457,23 @@ function render() {
   favoriteFilter.hidden = !favoritesOnly && !scoped.some(isFavorite);
 
   const query = search.value.trim().toLocaleLowerCase();
-  const visible = scoped.filter(vm => (!state.group || vm.group === state.group)
-    && (byId('filter-failed').getAttribute('aria-pressed')!=='true' || Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status))
+  const visible = scoped.filter(vm => (byId('filter-failed').getAttribute('aria-pressed')!=='true' || Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status))
     && (!tagFilter.value || vm.tags.includes(tagFilter.value))
     && (!envFilter.value || vm.env === envFilter.value)
     && (!favoritesOnly || isFavorite(vm))
-    && [vm.alias, vm.address, vm.username, envNames[vm.env] || '', vm.group, vm.owner || '', projectOf(vm), ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
+    && [vm.alias, vm.address, vm.username, envNames[vm.env] || '', vm.owner || '', projectOf(vm), ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
   const order = byId('vm-sort').value;
-  if (order !== 'group') {
+  if (order !== 'project') {
     const priority = vm => Number(Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status));
     visible.sort((a,b) => (order === 'failure' ? priority(b)-priority(a) : 0) || a.alias.localeCompare(b.alias,'ko',{numeric:true}));
   }
-  byId('reset-filters').hidden = !(query || state.group || spaces.value || tagFilter.value || envFilter.value || favoritesOnly || byId('filter-failed').getAttribute('aria-pressed')==='true');
+  byId('reset-filters').hidden = !(query || state.space || tagFilter.value || envFilter.value || favoritesOnly || byId('filter-failed').getAttribute('aria-pressed')==='true');
   state.visible = visible;
   renderBulk();
   if (!visible.some(vm => vm.id === state.selected)) selectVM(visible[0]?.id || '');
   const sections = new Map();
   for (const vm of visible) {
-    const title = order === 'group' ? vm.group : '';
+    const title = order === 'project' ? projectOf(vm) : '';
     sections.set(title, [...(sections.get(title) || []), vm]);
   }
   byId('vms').replaceChildren(...[...sections].map(([title, members]) => {
@@ -522,8 +489,7 @@ function render() {
     document.querySelector('[data-focus="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
   }
   const noVMs = state.role === 'admin' ? '등록된 서버가 없습니다.' : '접속할 수 있는 서버가 없습니다. 프로젝트 메뉴에서 참가를 신청하세요.';
-  const groupEmpty = state.group && counts.get(state.group) === 0;
-  showMessage('empty', visible.length ? '' : groupEmpty ? '이 그룹에 등록된 서버가 없습니다.' : state.vms.length ? '검색 조건에 맞는 서버가 없습니다.' : noVMs);
+  showMessage('empty', visible.length ? '' : state.space && !scoped.length ? '이 프로젝트에 등록된 서버가 없습니다.' : state.vms.length ? '검색 조건에 맞는 서버가 없습니다.' : noVMs);
   const statuses = scoped.map(vm => state.checks?.vms?.[vm.id]).filter(Boolean);
   const complete = statuses.filter(check => check.status !== 'pending');
   const passed = complete.filter(check => check.status === 'ok').length;
@@ -626,8 +592,6 @@ byId('bulk-edit').addEventListener('click', () => {
   const vms = state.vms.filter(vm => state.bulk.has(vm.id));
   bulkForm.reset();
   const keep = () => new Option('바꾸지 않음', 'keep');
-  const groups = [...new Set([ungrouped, ...state.groups, ...state.vms.map(vm => vm.group)])];
-  bulkForm.elements.group.replaceChildren(keep(), ...groups.map(name => new Option(name, 'to:' + name)));
   bulkForm.elements.workspace.replaceChildren(keep(), ...managedProjects().sort((a, b) => a.localeCompare(b, 'ko')).map(name => new Option(name, 'to:' + name)));
   byId('bulk-tags').replaceChildren(...[...new Set(vms.flatMap(vm => vm.tags))].sort().map(tag => new Option(tag)));
   byId('bulk-title').textContent = '서버 ' + vms.length + '대 편집';
@@ -638,10 +602,9 @@ byId('bulk-edit').addEventListener('click', () => {
 const splitTags = value => value.split(',').map(tag => tag.trim()).filter(Boolean);
 bulkForm.addEventListener('submit', async event => {
   event.preventDefault();
-  const { env, group, workspace, owner, addTags, removeTags } = bulkForm.elements;
+  const { env, workspace, owner, addTags, removeTags } = bulkForm.elements;
   const body = { ids: [...state.bulk] };
   if (env.value !== 'keep') body.env = env.value;
-  if (group.value !== 'keep') body.group = group.value.slice(3);
   if (workspace.value !== 'keep') body.workspace = workspace.value.slice(3);
   if (owner.value.trim()) body.owner = owner.value.trim();
   if (splitTags(addTags.value).length) body.addTags = splitTags(addTags.value);
@@ -785,6 +748,7 @@ function selectVM(id) {
   byId('private-section').open = false;
   byId('host-key-section').open = false;
   byId('detail-network').value = '';
+  clearStatus();
   if (!id) closeSheet();
   for (const item of document.querySelectorAll('.vm-item')) {
     const selected = item.dataset.vm === id;
@@ -837,7 +801,7 @@ function showSection() {
   if (byId('workspace').hidden) return;
   const admin = state.role === 'admin';
   const [name, code] = location.hash.slice(1).split('=');
-  const wanted = state.mustChange ? 'settings' : name === 'groups' ? 'vms' : name;
+  const wanted = state.mustChange ? 'settings' : name === 'groups' ? 'projects' : name;
   const page = Object.hasOwn(pages, wanted) && (admin || ['home', 'vms', 'projects', 'access', 'cli', 'settings'].includes(wanted)) ? wanted : 'home';
   if (page !== 'settings' && !byId('settings-page').hidden) passwordForm.reset();
   if (page !== 'vms') closeSheet();
@@ -848,11 +812,9 @@ function showSection() {
     if (link.dataset.page === (['audit', 'incidents'].includes(page) ? 'activity' : page)) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  manageGroups.hidden = byId('open-host-import').hidden = !admin;
+  byId('open-host-import').hidden = byId('manage-projects').hidden = byId('vm-new-project').hidden = !admin;
   byId('new-vm').hidden = byId('bulk-start').hidden = !managedProjects().length;
   if (page !== 'vms') { setBulk(null); showMessage('bulk-message', ''); }
-  if (page !== 'vms' || !admin) showGroupManagement(false);
-  else if (name === 'groups') showGroupManagement(true);
   if (page === 'activity') loadActivity().catch(error => handleError('activity-error', error));
   if (page === 'audit') loadAudit().catch(error => handleError('audit-error', error));
   if (page !== 'incidents') showMessage('incident-message', '');
@@ -1155,7 +1117,7 @@ async function loadAccess() {
   renderProject();
   byId('new-vm').hidden = byId('bulk-start').hidden = !managedProjects().length;
   if (vmsChanged) await refresh();
-  else renderDetail();
+  else render();
 }
 
 function showProject(name) {
@@ -1167,7 +1129,7 @@ function showProject(name) {
 
 function showServers(name, query = '') {
   byId('reset-filters').click();
-  byId('space-filter').value = name;
+  state.space = name;
   search.value = query;
   render();
   location.hash = '#vms';
@@ -1494,6 +1456,10 @@ projectForm.addEventListener('submit', async event => {
     await api(previous ? projectRoute(previous) : 'projects', { method: previous ? 'PUT' : 'POST', body });
     projectDialog.close();
     await loadAccess();
+    if (!previous && vmDialog.open) {
+      vmForm.elements.workspace.append(new Option(body.name));
+      vmForm.elements.workspace.value = body.name;
+    }
     state.project = body.name;
     renderProjectList();
     renderProject();
@@ -1511,6 +1477,7 @@ function hostsDirty() {
 }
 
 function showHosts(doc) {
+  doc.text = doc.text.replace(/^# 그룹:/gm, '# 프로젝트:'); // The server keeps the old word for CLIs that are already installed.
   state.document = doc;
   hostsText.value = doc.text;
   byId('hosts-save').disabled = true;
@@ -1591,62 +1558,11 @@ byId('host-import-form').addEventListener('submit', event => {
   hostImportDialog.close();
   openEditor(undefined, entry);
 });
-manageGroups.addEventListener('click', () => showGroupManagement(groupManagement.hidden));
-byId('new-group').addEventListener('click', () => openGroupEditor());
+byId('manage-projects').addEventListener('click', () => { if (state.space) showProject(state.space); else location.hash = '#projects'; });
+byId('vm-new-project').addEventListener('click', () => openProjectForm());
 for (const button of document.querySelectorAll('[data-close]')) {
   button.addEventListener('click', () => byId(button.dataset.close).close());
 }
-
-function showGroupManagement(open) {
-  groupManagement.hidden = !open;
-  manageGroups.setAttribute('aria-expanded', String(open));
-}
-
-function openGroupEditor(previous = '') {
-  groupForm.reset();
-  groupForm.dataset.previous = previous;
-  groupForm.elements.name.value = previous;
-  byId('group-title').textContent = previous ? '그룹 편집' : '그룹 생성';
-  byId('group-save').textContent = previous ? '저장' : '생성';
-  showMessage('group-error', '');
-  showMessage('groups-error', '');
-  groupDialog.showModal();
-}
-
-async function deleteGroup(name, button) {
-  if (!window.confirm(`‘${name}’ 그룹을 삭제할까요? 소속 서버는 ‘미분류’로 이동합니다.`)) return;
-  button.disabled = true;
-  showMessage('groups-error', '');
-  try {
-    await api('groups', { method: 'DELETE', body: { name } });
-    await refresh();
-    manageGroups.focus();
-  } catch (error) {
-    handleError('groups-error', error);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-groupForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  const previous = groupForm.dataset.previous;
-  const button = byId('group-save');
-  button.disabled = true;
-  showMessage('group-error', '');
-  try {
-    const { name } = await api('groups', {
-      method: previous ? 'PUT' : 'POST', body: { previous, name: groupForm.elements.name.value },
-    });
-    if (previous && state.group === previous) state.group = name;
-    groupDialog.close();
-    try { await refresh(); } catch (error) { handleError('groups-error', error); }
-  } catch (error) {
-    handleError('group-error', error);
-  } finally {
-    button.disabled = false;
-  }
-});
 
 function resetHostImport() {
   importEntries = [];
@@ -1681,16 +1597,14 @@ function openEditor(vm, host) {
   byId('vm-title').textContent = vm ? '서버 편집' : '서버 등록';
   byId('vm-save').textContent = vm ? '저장' : '등록';
   if (vm) {
-    for (const field of ['alias', 'address', 'port', 'username', 'group', 'env', 'hostsIp','owner','notes','vpnAddress']) {
+    for (const field of ['alias', 'address', 'port', 'username', 'env', 'hostsIp','owner','notes','vpnAddress']) {
       vmForm.elements[field].value = vm[field] || '';
     }
     spaces.value = projectOf(vm);
     vmForm.elements.tags.value = vm.tags.join(', ');
     vmForm.elements.skipHosts.checked = Boolean(vm.skipHosts);
   } else {
-    const chosen = byId('space-filter').value;
-    if (managedProjects().includes(chosen)) spaces.value = chosen;
-    vmForm.elements.group.value = state.group || ungrouped;
+    if (managedProjects().includes(state.space)) spaces.value = state.space;
     if (host) {
       vmForm.elements.alias.value = host.alias;
       vmForm.elements.address.value = host.ip;
@@ -1800,6 +1714,7 @@ function layoutDock() {
   byId('terminal-toggle').setAttribute('aria-expanded', String(!collapsed));
   byId('terminal-size').textContent = large ? '작게' : '크게';
   byId('terminal-size').hidden = collapsed;
+  byId('terminal-files').hidden = !activeTerminal;
   byId('terminal-reconnect').hidden = !activeTerminal || activeTerminal.state !== 'closed';
   byId('terminal-status').textContent = activeTerminal?.message || '';
 }
@@ -1940,6 +1855,8 @@ byId('terminal-reconnect').addEventListener('click', () => {
   connectTerminal(activeTerminal);
   activeTerminal.terminal.focus();
 });
+byId('terminal-files').addEventListener('click', () => openFiles(activeTerminal.vm, activeTerminal.network));
+byId('terminal-commands').addEventListener('click', () => openCommands());
 byId('terminal-toggle').addEventListener('click', () => {
   dock.classList.toggle('collapsed');
   activateTerminal(activeTerminal);
@@ -1966,7 +1883,6 @@ async function initialize() {
 initialize().catch(error => showLogin(error.status === 401 ? '' : error.message));
 
 byId('filter-failed').onclick=e=>{const button=e.currentTarget;button.setAttribute('aria-pressed',String(button.getAttribute('aria-pressed')!=='true'));render()};
-byId('space-filter').onchange=render;
 byId('env-filter').onchange=render;
 byId('filter-favorite').onclick=byId('filter-failed').onclick;
 async function loadAudit() {
@@ -2016,7 +1932,7 @@ byId('activity-search').oninput=renderActivity;
 byId('activity-channel').onchange=renderActivity;
 byId('vm-sort').onchange=render;
 byId('reset-filters').onclick=()=>{
- state.group=''; search.value=''; tagFilter.value=''; byId('space-filter').value='';
+ state.space=''; search.value=''; tagFilter.value='';
  byId('env-filter').value='';
  for(const id of ['filter-failed','filter-favorite'])byId(id).setAttribute('aria-pressed','false');
  render();search.focus();
@@ -2033,12 +1949,13 @@ function renderDetail() {
   byId('network-field').hidden = !vm.vpnAddress;
   byId('detail-edit').hidden = byId('host-key-section').hidden = !managesVM(vm);
   byId('detail-command').textContent = 'infra-admin ' + vm.alias;
-  const values = [['SSH 주소', sshAddress(vm)], ['인증', vm.auth === 'key' ? 'SSH 키' : '비밀번호'], ['그룹', vm.group],
-    ['프로젝트', projectOf(vm)], ['환경', envNames[vm.env]], ['태그', vm.tags.join(', ')], ['담당자', vm.owner], ['점프 호스트', vm.jump && jumpName(vm)], ['VPN 주소', vm.vpnAddress], ['메모', vm.notes]];
+  const values = [['SSH 주소', sshAddress(vm)], ['인증', vm.auth === 'key' ? 'SSH 키' : '비밀번호'], ['프로젝트', projectOf(vm)], ['환경', envNames[vm.env]], ['태그', vm.tags.join(', ')], ['담당자', vm.owner], ['점프 호스트', vm.jump && jumpName(vm)], ['VPN 주소', vm.vpnAddress], ['메모', vm.notes]];
   byId('detail-values').replaceChildren(...values.filter(([, value]) => value).flatMap(([label, value]) => [element('dt', label), element('dd', value)]));
 }
 const selectedVM = () => state.vms.find(vm => vm.id === state.selected);
-byId('detail-connect').onclick = () => openTerminal(selectedVM(), selectedVM().vpnAddress ? byId('detail-network').value : '');
+const chosenNetwork = () => selectedVM().vpnAddress ? byId('detail-network').value : '';
+byId('detail-connect').onclick = () => openTerminal(selectedVM(), chosenNetwork());
+byId('detail-files').onclick = () => openFiles(selectedVM(), chosenNetwork());
 byId('detail-edit').onclick = () => openEditor(selectedVM());
 byId('detail-close').onclick = closeSheet;
 document.addEventListener('keydown', event => {
@@ -2080,3 +1997,336 @@ byId('reset-host-key').onclick=async()=>{
  try{await api('vms/'+vm.id+'/host-key',{method:'DELETE'});byId('private-message').textContent='서버 키를 초기화했습니다. 다음 연결에서 새 키를 기억합니다.';await updateChecks();
  }catch(e){handleError('private-message',e)}
 };
+
+// Server status is read over SSH only when asked, never by selecting a server.
+let statusRequest = 0;
+function clearStatus() {
+  statusRequest++;
+  byId('status-values').replaceChildren();
+  showMessage('status-note', '');
+  showMessage('status-error', '');
+  byId('status-load').disabled = false;
+  byId('status-load').textContent = '확인';
+}
+
+function sizeText(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return (unit ? bytes.toFixed(bytes < 10 ? 1 : 0) : bytes) + units[unit];
+}
+
+function meterRow(label, percent, note) {
+  const row = element('li', '', percent >= 90 ? 'high' : '');
+  const text = element('div');
+  text.append(element('span', label), element('strong', Math.round(percent) + '%'));
+  const meter = element('div', '', 'meter');
+  const bar = element('span', '');
+  bar.style.width = Math.min(100, percent) + '%';
+  meter.append(bar);
+  row.append(text, meter, element('span', note, 'hint'));
+  return row;
+}
+
+function uptimeText(seconds) {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor(seconds / 3600) % 24;
+  return days ? days + '일 ' + hours + '시간' : hours ? hours + '시간 ' + Math.floor(seconds / 60) % 60 + '분' : Math.floor(seconds / 60) + '분';
+}
+
+async function loadStatus() {
+  const vm = selectedVM();
+  const network = chosenNetwork();
+  clearStatus();
+  const request = statusRequest;
+  const button = byId('status-load');
+  button.disabled = true;
+  button.textContent = '확인 중…';
+  try {
+    const status = await api('vms/' + vm.id + '/status?network=' + network);
+    if (request !== statusRequest) return;
+    const used = item => sizeText(item.used) + ' / ' + sizeText(item.total);
+    const load = status.load?.length === 3 ? '평균 부하 ' + status.load.map(value => value.toFixed(2)).join(', ') : '';
+    byId('status-values').replaceChildren(
+      ...(status.cpu === null ? [] : [meterRow('CPU', status.cpu, [status.cpus ? status.cpus + '코어' : '', load].filter(Boolean).join(', '))]),
+      ...(status.memory ? [meterRow('메모리', 100 * status.memory.used / status.memory.total, used(status.memory))] : []),
+      ...(status.swap ? [meterRow('스왑', 100 * status.swap.used / status.swap.total, used(status.swap))] : []),
+      ...(status.disks || []).map(disk => meterRow('디스크 ' + disk.mount, disk.percent, used(disk))));
+    showMessage('status-note', [status.system || status.kernel, status.uptime ? '켜진 지 ' + uptimeText(status.uptime) : '',
+      new Date(status.checkedAt).toLocaleTimeString('ko-KR') + ' 확인'].filter(Boolean).join(', '));
+  } catch (error) {
+    if (request === statusRequest) handleError('status-error', error);
+  } finally {
+    if (request === statusRequest) {
+      button.disabled = false;
+      button.textContent = '다시 확인';
+    }
+  }
+}
+byId('status-load').addEventListener('click', loadStatus);
+
+// Files of one server. An upload lasts as long as the dialog stays open.
+const files = { vm: null, network: '', path: '', entries: [], request: 0, upload: null, queue: [] };
+const fileRoute = (kind, query) => '/api/vms/' + files.vm.id + '/files' + kind + '?' + new URLSearchParams({ network: files.network, ...query });
+const inFolder = name => (files.path === '/' ? '' : files.path) + '/' + name;
+
+function openFiles(vm, network) {
+  Object.assign(files, { vm, network, path: '', entries: [] });
+  byId('files-title').textContent = vm.alias + (network ? ' (VPN)' : '') + ' 파일';
+  byId('file-rows').replaceChildren();
+  byId('uploads').replaceChildren();
+  byId('files-path').value = '';
+  byId('files-pick').disabled = byId('files-up').disabled = true;
+  showMessage('files-empty', '');
+  filesDialog.showModal();
+  loadFiles('');
+}
+
+async function loadFiles(path) {
+  const request = ++files.request;
+  showMessage('files-error', '');
+  showMessage('files-message', '불러오는 중…');
+  try {
+    const listing = await api(fileRoute('', { path }).slice(5));
+    if (request !== files.request || !filesDialog.open) return;
+    files.path = listing.path;
+    files.entries = listing.entries;
+    byId('files-path').value = listing.path;
+    byId('files-pick').disabled = false;
+    byId('files-up').disabled = listing.path === '/';
+    byId('file-rows').replaceChildren(...listing.entries.map(fileRow));
+    byId('file-table').scrollTop = 0;
+    showMessage('files-empty', listing.entries.length ? '' : '빈 폴더입니다.');
+    showMessage('files-message', listing.more ? '항목이 많아 처음 ' + listing.entries.length.toLocaleString() + '개만 표시합니다. 위치를 직접 입력하면 바로 이동할 수 있습니다.' : '');
+  } catch (error) {
+    if (request !== files.request) return;
+    showMessage('files-message', '');
+    handleError('files-error', error);
+  }
+}
+
+function fileRow(entry) {
+  const row = element('tr');
+  const name = element('td');
+  const control = element('td');
+  if (entry.kind === 'dir') {
+    const open = action(entry.name + '/', () => loadFiles(inFolder(entry.name)));
+    open.className = 'folder';
+    name.append(open);
+  } else {
+    name.textContent = entry.name;
+  }
+  if (entry.link) name.append(element('span', ' 링크', 'hint'));
+  if (entry.kind === 'file') {
+    const link = element('a', '내려받기');
+    link.href = fileRoute('/content', { path: inFolder(entry.name) });
+    link.download = entry.name;
+    link.setAttribute('aria-label', entry.name + ' 내려받기');
+    control.append(link);
+  }
+  row.append(name, element('td', entry.kind === 'file' ? sizeText(entry.size) : ''), element('td', new Date(entry.modified).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })), control);
+  return row;
+}
+
+byId('files-form').addEventListener('submit', event => {
+  event.preventDefault();
+  loadFiles(byId('files-path').value.trim());
+});
+byId('files-up').addEventListener('click', () => loadFiles(files.path.replace(/\/[^/]*$/, '') || '/'));
+byId('files-pick').addEventListener('click', () => byId('files-input').click());
+byId('files-input').addEventListener('change', event => {
+  addUploads([...event.target.files]);
+  event.target.value = '';
+});
+const dropZone = byId('files-body');
+dropZone.addEventListener('dragover', event => {
+  event.preventDefault();
+  dropZone.classList.add('dropping');
+});
+dropZone.addEventListener('dragleave', event => { if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove('dropping'); });
+dropZone.addEventListener('drop', event => {
+  event.preventDefault();
+  dropZone.classList.remove('dropping');
+  if (!files.path) return;
+  const items = [...event.dataTransfer.items].filter(item => item.kind === 'file');
+  const folder = items.some(item => item.webkitGetAsEntry?.()?.isDirectory);
+  if (folder) showMessage('files-error', '폴더는 올릴 수 없습니다. 압축한 파일을 올리세요.');
+  else addUploads([...event.dataTransfer.files]);
+});
+
+function addUploads(chosen) {
+  showMessage('files-error', '');
+  for (const file of chosen) {
+    if (file.size > 2 ** 31) {
+      showMessage('files-error', file.name + ' 파일이 2GB보다 큽니다.');
+      continue;
+    }
+    const existing = files.entries.some(entry => entry.name === file.name && entry.kind === 'file');
+    if (existing && !window.confirm(file.name + ' 파일이 이미 있습니다. 바꿀까요?')) continue;
+    const row = element('li');
+    const status = element('span', '대기 중', 'hint');
+    const progress = element('progress');
+    progress.max = 1;
+    progress.value = 0;
+    progress.setAttribute('aria-label', file.name + ' 올리기');
+    const text = element('div');
+    text.append(element('strong', file.name), status);
+    const item = { file, path: inFolder(file.name), folder: files.path, overwrite: existing, row, status, progress };
+    item.cancel = action('취소', () => {
+      if (files.upload?.item === item) files.upload.xhr.abort();
+      else files.queue = files.queue.filter(other => other !== item);
+      row.remove();
+    });
+    item.cancel.setAttribute('aria-label', file.name + ' 올리기 취소');
+    row.append(text, progress, item.cancel);
+    byId('uploads').append(row);
+    files.queue.push(item);
+  }
+  nextUpload();
+}
+
+function nextUpload() {
+  if (files.upload) return;
+  const item = files.queue.shift();
+  if (!item) return;
+  const xhr = new XMLHttpRequest(); // fetch reports no upload progress.
+  files.upload = { item, xhr };
+  xhr.open('PUT', fileRoute('/content', { path: item.path, ...(item.overwrite ? { overwrite: 1 } : {}) }));
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.addEventListener('progress', event => {
+    item.progress.value = event.total ? event.loaded / event.total : 0;
+    item.status.textContent = event.loaded < event.total ? sizeText(event.loaded) + ' / ' + sizeText(event.total) : '서버에 저장하는 중…';
+  });
+  xhr.addEventListener('loadend', () => {
+    files.upload = null;
+    if (xhr.status === 401) {
+      showLogin('로그인이 만료되었습니다. 다시 로그인하세요.');
+      return;
+    }
+    if (item.row.isConnected) {
+      const done = xhr.status === 201;
+      let reason = '연결이 끊어져 올리지 못했습니다.';
+      try { reason = JSON.parse(xhr.responseText).error || reason; } catch { /* A broken connection has no answer. */ }
+      item.progress.remove();
+      item.status.textContent = done ? sizeText(item.file.size) + ' 올렸습니다.' : reason;
+      item.status.className = done ? 'hint' : 'error small';
+      item.cancel.textContent = '지우기';
+      item.cancel.setAttribute('aria-label', item.file.name + ' 결과 지우기');
+      if (done && filesDialog.open && item.folder === files.path) loadFiles(files.path);
+    }
+    nextUpload();
+  });
+  xhr.send(item.file);
+}
+
+function stopUpload() {
+  files.queue = [];
+  files.upload?.item.row.remove();
+  files.upload?.xhr.abort();
+}
+function closeFiles() {
+  if (files.upload && !window.confirm('파일을 올리는 중입니다. 취소하고 닫을까요?')) return;
+  stopUpload();
+  filesDialog.close();
+}
+filesDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  closeFiles();
+});
+filesDialog.addEventListener('close', () => { files.request++; });
+byId('files-close').addEventListener('click', closeFiles);
+window.addEventListener('beforeunload', event => { if (files.upload) event.preventDefault(); });
+
+// Saved commands go into the open terminal without Enter, so they can be checked first.
+async function openCommands() {
+  byId('command-search').value = '';
+  showMessage('commands-error', '');
+  byId('command-list').replaceChildren();
+  byId('commands-empty').hidden = true;
+  commandsDialog.showModal();
+  try {
+    await loadCommands();
+  } catch (error) {
+    handleError('commands-error', error);
+  }
+}
+
+async function loadCommands() {
+  const commands = await api('commands');
+  if (!state.role) return;
+  state.commands = commands;
+  renderCommands();
+}
+
+function renderCommands() {
+  const query = byId('command-search').value.trim().toLocaleLowerCase();
+  const shown = state.commands.filter(item => [item.name, item.command, item.project].some(value => value.toLocaleLowerCase().includes(query)));
+  const ready = activeTerminal?.state === 'ready';
+  byId('command-list').replaceChildren(...shown.map(item => {
+    const row = element('li');
+    const pick = action('', () => {
+      commandsDialog.close();
+      activeTerminal.terminal.paste(item.command);
+      activeTerminal.terminal.focus();
+    });
+    pick.className = 'command-pick';
+    pick.disabled = !ready;
+    pick.append(element('strong', item.name), element('code', item.command), element('span', item.mine ? '나만' : item.project || '모든 사용자', 'hint'));
+    row.append(pick);
+    if (item.manage) {
+      const edit = action('편집', () => openCommandForm(item));
+      edit.className = 'quiet';
+      edit.setAttribute('aria-label', item.name + ' 명령 편집');
+      row.append(edit);
+    }
+    return row;
+  }));
+  byId('commands-empty').textContent = state.commands.length ? '검색 조건에 맞는 명령이 없습니다.' : '저장한 명령이 없습니다. 자주 입력하는 명령을 추가하세요.';
+  byId('commands-empty').hidden = shown.length > 0;
+}
+byId('command-search').addEventListener('input', renderCommands);
+byId('command-search').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  byId('command-list').querySelector('.command-pick:enabled')?.click();
+});
+
+function openCommandForm(item) {
+  commandForm.reset();
+  commandForm.dataset.id = item?.id || '';
+  const { name, command, target } = commandForm.elements;
+  target.replaceChildren(new Option('나만', 'mine'), ...managedProjects().sort((a, b) => a.localeCompare(b, 'ko')).map(value => new Option(value + ' 멤버', 'project:' + value)),
+    ...(state.role === 'admin' ? [new Option('모든 사용자', 'project:')] : []));
+  target.value = !item || item.mine ? 'mine' : 'project:' + item.project;
+  name.value = item?.name || '';
+  command.value = item?.command || '';
+  byId('command-title').textContent = item ? '명령 편집' : '명령 추가';
+  byId('command-save').textContent = item ? '저장' : '추가';
+  byId('command-delete').hidden = !item;
+  showMessage('command-error', '');
+  commandDialog.showModal();
+}
+async function changeCommand(method, body) {
+  const id = commandForm.dataset.id;
+  const buttons = [byId('command-save'), byId('command-delete')];
+  for (const button of buttons) button.disabled = true;
+  try {
+    await api('commands' + (id ? '/' + id : ''), { method, body });
+    commandDialog.close();
+    await loadCommands();
+  } catch (error) {
+    handleError(commandDialog.open ? 'command-error' : 'commands-error', error);
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+byId('new-command').addEventListener('click', () => openCommandForm());
+commandForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const { name, command, target } = commandForm.elements;
+  const mine = target.value === 'mine';
+  changeCommand(commandForm.dataset.id ? 'PUT' : 'POST', { name: name.value, command: command.value, mine, project: mine ? '' : target.value.slice(8) });
+});
+byId('command-delete').addEventListener('click', () => {
+  if (window.confirm(commandForm.elements.name.value + ' 명령을 삭제할까요?')) changeCommand('DELETE');
+});
