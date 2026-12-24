@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS join_requests (
   decided_at timestamptz
 );
 
+-- An empty project shows the link to everyone.
+CREATE TABLE IF NOT EXISTS shortcuts (
+  id          text PRIMARY KEY,
+  project     text NOT NULL,
+  name        text NOT NULL,
+  url         text NOT NULL,
+  description text NOT NULL
+);
+
 -- scope is 'shared' for the VM list and 'personal' for per-user SSH credentials.
 CREATE TABLE IF NOT EXISTS vms (
   id                 text PRIMARY KEY,
@@ -67,6 +76,17 @@ CREATE TABLE IF NOT EXISTS vms (
 );
 
 ALTER TABLE vms ADD COLUMN IF NOT EXISTS auth text NOT NULL DEFAULT '';
+ALTER TABLE vms ADD COLUMN IF NOT EXISTS env text NOT NULL DEFAULT '';
+
+-- Favourites and last connections. The administrator created at setup has an empty username.
+CREATE TABLE IF NOT EXISTS server_uses (
+  username  text NOT NULL,
+  vm_id     text NOT NULL REFERENCES vms (id) ON DELETE CASCADE,
+  favorite  boolean NOT NULL DEFAULT false,
+  connected timestamptz,
+  PRIMARY KEY (username, vm_id)
+);
+CREATE INDEX IF NOT EXISTS server_uses_vm ON server_uses (vm_id);
 
 CREATE TABLE IF NOT EXISTS vm_groups (
   scope    text NOT NULL,

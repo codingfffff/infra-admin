@@ -37,6 +37,7 @@ type VM struct {
 	Username   string   `json:"username"`
 	Auth       string   `json:"auth,omitempty"` // empty for a password, or AuthKey
 	Group      string   `json:"group"`
+	Env        string   `json:"env,omitempty"` // empty, dev, stg or prd
 	Tags       []string `json:"tags"`
 	HostsIP    string   `json:"hostsIp"`
 	SkipHosts  bool     `json:"skipHosts,omitempty"`
@@ -59,6 +60,19 @@ var (
 )
 
 const ungrouped = "미분류"
+
+// EnvLabel names a VM's environment, or returns nothing when it is not set or unknown.
+func EnvLabel(env string) string {
+	switch env {
+	case "dev":
+		return "개발"
+	case "stg":
+		return "스테이징"
+	case "prd":
+		return "운영"
+	}
+	return ""
+}
 
 // AuthKey marks a VM whose stored secret is an SSH private key instead of a password.
 const AuthKey = "key"
@@ -129,6 +143,9 @@ func (v VM) Validate() (VM, error) {
 	}
 	if v.Auth != "" && v.Auth != AuthKey {
 		return v, errors.New("SSH 인증 방식을 확인하세요")
+	}
+	if v.Env != "" && EnvLabel(v.Env) == "" {
+		return v, errors.New("환경은 개발, 스테이징, 운영 중에서 선택하세요")
 	}
 	if v.HostsIP != "" && net.ParseIP(v.HostsIP) == nil {
 		return v, errors.New("hosts용 IP 주소를 확인하세요")

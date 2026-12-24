@@ -43,11 +43,11 @@ func TestCluster(t *testing.T) {
 		return &app{cluster: c, role: role, terminals: make(chan struct{}, 8)}
 	}
 	api, gateway := open(roleAPI), open(roleGateway)
-	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests")
+	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests, server_uses, shortcuts")
 	must(err)
 	must(api.cluster.redis.FlushDB(ctx).Err())
 	// A database created before SSH keys and the audit log is upgraded at startup.
-	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth; DROP TABLE audit, projects, join_requests;
+	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth, DROP COLUMN env; DROP TABLE audit, projects, join_requests, server_uses, shortcuts;
 		ALTER TABLE users DROP COLUMN memberships, DROP COLUMN is_admin, DROP COLUMN disabled, DROP COLUMN must_change, DROP COLUMN last_login;
 		INSERT INTO users (username, name, phone, organization, password_hash, workspaces) VALUES ('old', '이름', '', '', 'x', '{개발,운영}')`)
 	must(err)
@@ -70,13 +70,20 @@ func TestCluster(t *testing.T) {
 	oldKey := filepath.Join(old, "ssh.key")
 	files, err := infra.OpenInventory(filepath.Join(old, "vms.json"), oldKey)
 	must(err)
-	vm, err := files.Put("", infra.VM{Alias: "db", Address: address, Port: port, Username: "testuser", Group: "개발"}, []byte(sshPassword))
+	vm, err := files.Put("", infra.VM{Alias: "db", Address: address, Port: port, Username: "testuser", Group: "개발", Env: "prd"}, []byte(sshPassword))
 	must(err)
 	_, err = files.PutGroup("", "예비")
 	must(err)
 	_, err = saveAdmin(filepath.Join(old, "admin.json"), "admin", []byte("admin-password"))
 	must(err)
+	must(os.WriteFile(filepath.Join(old, "favorites.json"), []byte(`{"":[{"id":"`+vm.ID+`","favorite":true,"connected":"2026-01-02T03:04:05Z"}]}`), 0600))
 	must(api.importFrom(old))
+	if uses, err := gateway.uses.list(""); err != nil || len(uses) != 1 || !uses[0].Favorite || uses[0].Connected.Year() != 2026 {
+		t.Fatalf("imported favourites: %+v %v", uses, err)
+	}
+	if vms, err := gateway.store.List(); err != nil || vms[0].Env != "prd" {
+		t.Fatalf("imported environment: %+v %v", vms, err)
+	}
 	if err := api.importFrom(old); err == nil {
 		t.Fatal("import overwrote an inventory in use")
 	}

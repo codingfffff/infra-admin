@@ -193,6 +193,7 @@ func newManagedCommand(name string) *cobra.Command {
 				Address   string `json:"address"`
 				Port      int    `json:"port"`
 				Workspace string `json:"workspace"`
+				Env       string `json:"env,omitempty"`
 				Status    string `json:"status"`
 			}
 			rows := []entry{}
@@ -208,7 +209,7 @@ func newManagedCommand(name string) *cobra.Command {
 				if space == "" {
 					space = "기본"
 				}
-				rows = append(rows, entry{vm.Alias, vm.Address, vm.Port, space, status})
+				rows = append(rows, entry{vm.Alias, vm.Address, vm.Port, space, vm.Env, status})
 			}
 			encoder := json.NewEncoder(cmd.OutOrStdout())
 			encoder.SetIndent("", "  ")
@@ -294,6 +295,9 @@ func loadManagedHosts(ctx context.Context, client managed.Client) ([]config.SSHH
 			continue
 		}
 		tags := append([]string{vm.Group}, vm.Tags...)
+		if label := infra.EnvLabel(vm.Env); label != "" {
+			tags = append([]string{label}, tags...)
+		}
 		hosts = append(hosts, config.SSHHost{
 			Name: vm.Alias, Hostname: vm.Address, User: vm.Username, Port: strconv.Itoa(vm.Port), Tags: tags,
 			ManagedID: vm.ID, ManagedGroup: vm.Group,

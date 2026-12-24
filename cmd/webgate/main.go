@@ -48,6 +48,7 @@ type app struct {
 	activity        activityLog
 	audit           auditLog
 	projects        projectStore
+	uses            useStore
 	personal        *infra.Inventory
 	personalMu      sync.Mutex
 	store           *infra.Inventory
@@ -313,6 +314,13 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/requests", a.requireBrowser(a.createRequest))
 	mux.HandleFunc("POST /api/requests/{id}", a.requireBrowser(a.answerRequest))
 	mux.HandleFunc("DELETE /api/requests/{id}", a.requireBrowser(a.cancelRequest))
+	mux.HandleFunc("GET /api/shortcuts", a.requireBrowser(a.listShortcuts))
+	mux.HandleFunc("POST /api/shortcuts", a.requireBrowser(a.saveShortcut))
+	mux.HandleFunc("PUT /api/shortcuts/{id}", a.requireBrowser(a.saveShortcut))
+	mux.HandleFunc("DELETE /api/shortcuts/{id}", a.requireBrowser(a.deleteShortcut))
+	mux.HandleFunc("GET /api/account/servers", a.requireBrowser(a.listUses))
+	mux.HandleFunc("PUT /api/vms/{id}/favorite", a.requireBrowser(a.saveFavorite))
+	mux.HandleFunc("DELETE /api/vms/{id}/favorite", a.requireBrowser(a.saveFavorite))
 	mux.HandleFunc("POST /api/cli/login", a.cliLogin)
 	mux.HandleFunc("POST /api/cli/authorize", a.requestCLIApproval)
 	mux.HandleFunc("POST /api/cli/token", a.finishCLIApproval)
@@ -363,6 +371,9 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 		}
 		a.closeUnavailable(id, true)
 		a.checks.invalidate(id)
+		if err := a.uses.forgetVM(id); err != nil {
+			log.Printf("즐겨찾기 정리 실패: %v", err)
+		}
 		a.record(requestPrincipal(r).user, "VM 삭제", alias)
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -759,7 +770,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.As(err, &validation):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, infra.ErrNotFound), errors.Is(err, infra.ErrGroupNotFound), errors.Is(err, errUserNotFound),
-		errors.Is(err, errProjectNotFound), errors.Is(err, errRequestNotFound):
+		errors.Is(err, errProjectNotFound), errors.Is(err, errRequestNotFound),
+		errors.Is(err, errShortcutNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, infra.ErrConflict), errors.Is(err, infra.ErrGroupConflict), errors.Is(err, errProjectConflict),
 		errors.Is(err, errRequestConflict):
