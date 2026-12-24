@@ -89,7 +89,7 @@ func (a *app) savePersonal(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	_, err = a.personal.Put(key, infra.VM{Alias: personalAlias(s.user, id), Address: vm.Address, Port: vm.Port, Username: input.Username, Auth: input.Auth, SkipHosts: true}, secret)
+	_, err = a.personal.PutPersonal(key, infra.VM{Alias: personalAlias(s.user, id), Address: vm.Address, Port: vm.Port, Jump: vm.Jump, Username: input.Username, Auth: input.Auth, SkipHosts: true}, secret)
 	if err != nil {
 		writeStoreError(w, err)
 		return

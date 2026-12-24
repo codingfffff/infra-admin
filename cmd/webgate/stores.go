@@ -52,6 +52,9 @@ func (a *app) openFiles(dir string) error {
 	if err = a.uses.load(filepath.Join(dir, "favorites.json")); err != nil {
 		return err
 	}
+	if err = a.alerts.load(filepath.Join(dir, "alerts.json")); err != nil {
+		return err
+	}
 	return a.activity.load(filepath.Join(dir, "connections.json"))
 }
 
@@ -81,6 +84,7 @@ func (a *app) openShared(createKey bool) error {
 	a.audit.db = a.cluster
 	a.projects.db = a.cluster
 	a.uses.db = a.cluster
+	a.alerts.db = a.cluster
 	a.checks.db = a.cluster.redis
 	return nil
 }
@@ -137,6 +141,9 @@ func (a *app) importFrom(dir string) error {
 	if err = source.uses.load(filepath.Join(dir, "favorites.json")); err != nil {
 		return err
 	}
+	if err = source.alerts.load(filepath.Join(dir, "alerts.json")); err != nil {
+		return err
+	}
 	// The VM list goes first because it refuses a target that is already in use.
 	if err = a.store.ImportFrom(source.store); err != nil {
 		return err
@@ -162,6 +169,20 @@ func (a *app) importFrom(dir string) error {
 		}
 	}
 	if err = a.projects.update(func(data *projectData) error { *data = source.projects.data; return nil }); err != nil {
+		return err
+	}
+	alerts := source.alerts.data.clone()
+	for index := range alerts.Channels {
+		item := &alerts.Channels[index]
+		address, err := source.openAlertURL(*item)
+		if err != nil {
+			return err
+		}
+		if item.URL, err = a.store.Seal(item.context(), []byte(address)); err != nil {
+			return err
+		}
+	}
+	if err = a.alerts.update(func(data *alertData) error { *data = alerts; return nil }); err != nil {
 		return err
 	}
 	for user, uses := range source.uses.data {

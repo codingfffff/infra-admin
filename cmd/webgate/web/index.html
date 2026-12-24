@@ -94,6 +94,7 @@
         <button class="primary">서버 찾기</button>
       </form>
       <section id="home-pending" class="panel section" hidden><h2>처리할 일</h2><ul id="home-pending-list" class="devices"></ul></section>
+      <section id="home-incidents-section" class="panel section" hidden><h2>접속할 수 없는 서버</h2><ul id="home-incidents" class="devices servers"></ul></section>
       <div class="home-servers">
         <section class="panel section" id="home-favorites-section"><h2>즐겨찾기</h2><ul id="home-favorites" class="devices servers"></ul>
           <p id="home-favorites-empty" class="hint">자주 쓰는 서버는 <a href="#vms">서버</a> 목록에서 별을 눌러 추가하세요.</p></section>
@@ -114,6 +115,7 @@
         <div class="page-actions">
           <button id="manage-groups" type="button" aria-controls="group-management" aria-expanded="false" hidden>그룹 관리</button>
           <button id="open-host-import" type="button" hidden>hosts에서 가져오기</button>
+          <button id="bulk-start" type="button" aria-pressed="false" hidden>여러 대 편집</button>
           <button id="check-vms" type="button">전체 연결 확인</button>
           <button class="primary" id="new-vm" type="button">서버 등록</button>
         </div>
@@ -150,6 +152,12 @@
       <p class="error" id="page-error" role="alert" hidden></p>
       <p class="error" id="check-error" role="alert" hidden></p>
 
+      <div id="bulk-bar" class="bulk-bar" role="group" aria-label="여러 대 편집" hidden>
+        <label class="check"><input id="bulk-all" type="checkbox">보이는 서버 모두 선택</label>
+        <span id="bulk-count" role="status"></span>
+        <div class="page-actions"><button type="button" id="bulk-cancel">취소</button><button type="button" class="primary" id="bulk-edit">선택한 서버 편집</button></div>
+      </div>
+      <p id="bulk-message" role="status" hidden></p>
       <div class="split">
         <div class="panel">
           <div id="vms" class="vm-list"></div>
@@ -192,7 +200,7 @@
 
     <main id="activity-page" class="content" hidden>
       <header class="page-header"><div><h1>접속 기록</h1><p>최근 1,000건입니다. 진행 중인 접속은 여기에서 종료할 수 있습니다.</p></div>
-        <nav class="segments" aria-label="기록 종류"><a href="#activity" aria-current="page">접속</a><a href="#audit">관리 작업</a></nav></header>
+        <nav class="segments" aria-label="기록 종류"><a href="#activity" aria-current="page">접속</a><a href="#incidents">장애</a><a href="#audit">관리 작업</a></nav></header>
       <div class="tools"><label>검색<input id="activity-search" type="search" placeholder="서버, 사용자, 상태"></label><label>접속 경로<select id="activity-channel"><option value="">모든 경로</option><option>웹</option><option>CLI</option><option>CLI 포워딩</option></select></label><label class="check-field"><input id="active-only" type="checkbox">진행 중만</label></div>
       <p id="activity-error" class="error" role="alert"></p>
       <div class="panel table-wrap"><table><thead><tr><th scope="col">서버</th><th scope="col">사용자</th><th scope="col">경로</th><th scope="col">시작</th><th scope="col">종료</th><th scope="col">상태</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead><tbody id="activity-rows"></tbody></table><p id="activity-empty" class="empty">접속 기록이 없습니다.</p></div>
@@ -200,10 +208,23 @@
 
     <main id="audit-page" class="content" hidden>
       <header class="page-header"><div><h1>관리 작업 기록</h1><p>서버, 권한, 계정을 바꾼 기록입니다. 최근 1,000건을 표시합니다.</p></div>
-        <nav class="segments" aria-label="기록 종류"><a href="#activity">접속</a><a href="#audit" aria-current="page">관리 작업</a></nav></header>
+        <nav class="segments" aria-label="기록 종류"><a href="#activity">접속</a><a href="#incidents">장애</a><a href="#audit" aria-current="page">관리 작업</a></nav></header>
       <div class="tools"><label>검색<input id="audit-search" type="search" placeholder="작업, 대상, 작업자"></label></div>
       <p id="audit-error" class="error" role="alert"></p>
       <div class="panel table-wrap"><table><thead><tr><th scope="col">작업</th><th scope="col">대상</th><th scope="col">작업자</th><th scope="col">시각</th></tr></thead><tbody id="audit-rows"></tbody></table><p id="audit-empty" class="empty">작업 기록이 없습니다.</p></div>
+    </main>
+
+    <main id="incidents-page" class="content" hidden>
+      <header class="page-header"><div><h1>장애 기록</h1><p>자동 연결 확인에 두 번 연속 실패한 서버입니다. 사용자가 누른 연결 확인은 세지 않습니다.</p></div>
+        <nav class="segments" aria-label="기록 종류"><a href="#activity">접속</a><a href="#incidents" aria-current="page">장애</a><a href="#audit">관리 작업</a></nav></header>
+      <p class="error" id="incident-error" role="alert" hidden></p>
+      <p id="incident-message" role="status" hidden></p>
+      <section class="panel section">
+        <header class="section-header"><h2>알림 채널</h2><button type="button" id="new-alert">채널 추가</button></header>
+        <ul id="alert-channels" class="devices"></ul>
+        <p id="alert-channels-empty" class="hint">Slack, Mattermost, Discord, Google Chat의 웹훅을 추가하면 접속 실패와 복구를 메시지로 보냅니다.</p>
+      </section>
+      <div class="panel table-wrap"><table><thead><tr><th scope="col">서버</th><th scope="col">원인</th><th scope="col">시작</th><th scope="col">복구</th><th scope="col">지속 시간</th></tr></thead><tbody id="incident-rows"></tbody></table><p id="incidents-empty" class="empty">장애 기록이 없습니다.</p></div>
     </main>
 
     <main id="projects-page" class="content" hidden>
@@ -361,6 +382,7 @@
         <label class="full">IP 또는 DNS 이름<input name="address" required maxlength="254" placeholder="10.10.0.12"></label>
         <label>SSH 포트<input name="port" type="number" min="1" max="65535" value="22" required></label>
         <label>SSH 계정<input name="username" required maxlength="64" placeholder="ubuntu"></label>
+        <label class="full">점프 호스트<select name="jump" aria-describedby="jump-hint"></select><small id="jump-hint">Infra Console에서 바로 닿지 않는 서버라면 거쳐 갈 서버를 고르세요.</small></label>
         <div class="credentials full">
           <label>SSH 인증 방식<select name="auth"><option value="">비밀번호</option><option value="key">SSH 키</option></select></label>
           <div class="field" data-auth=""><label for="ssh-password">SSH 비밀번호</label><input id="ssh-password" name="sshPassword" type="password" autocomplete="new-password" aria-describedby="password-hint"></div>
@@ -382,6 +404,37 @@
       </details>
       <p class="error" id="vm-error" role="alert" hidden></p>
       <footer class="dialog-actions"><button type="button" class="danger" id="delete-vm" hidden>삭제</button><div><button type="button" data-close="vm-dialog">취소</button><button type="submit" id="vm-save" class="primary">등록</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="bulk-dialog" aria-labelledby="bulk-title">
+    <form id="bulk-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="bulk-title"></h2><button class="icon-btn" type="button" data-close="bulk-dialog" aria-label="닫기">×</button></header>
+      <p id="bulk-names" class="hint"></p>
+      <div class="form-grid">
+        <label>환경<select name="env"><option value="keep">바꾸지 않음</option><option value="">지정 안 함</option><option value="dev">개발</option><option value="stg">스테이징</option><option value="prd">운영</option></select></label>
+        <label>그룹<select name="group"></select></label>
+        <label>프로젝트<select name="workspace"></select></label>
+        <label>담당자<input name="owner" maxlength="80" placeholder="비우면 바꾸지 않음"></label>
+        <label>추가할 태그<input name="addTags" maxlength="600" placeholder="api, seoul"></label>
+        <label>삭제할 태그<input name="removeTags" maxlength="600" list="bulk-tags"></label>
+        <datalist id="bulk-tags"></datalist>
+      </div>
+      <p class="error" id="bulk-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><div><button type="button" data-close="bulk-dialog">취소</button><button type="submit" class="primary" id="bulk-save">저장</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="alert-dialog" aria-labelledby="alert-title">
+    <form id="alert-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="alert-title"></h2><button class="icon-btn" type="button" data-close="alert-dialog" aria-label="닫기">×</button></header>
+      <div class="form-grid">
+        <label>이름<input name="name" maxlength="48" required placeholder="운영 채널"></label>
+        <label>알릴 서버<select name="project"></select></label>
+        <label class="full">웹훅 주소<input name="url" type="url" maxlength="2000" autocomplete="off" placeholder="https://hooks.slack.com/services/…"><small id="alert-url-hint"></small></label>
+      </div>
+      <p class="error" id="alert-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><button type="button" class="danger" id="alert-delete" hidden>삭제</button><div><button type="button" data-close="alert-dialog">취소</button><button type="submit" class="primary" id="alert-save"></button></div></footer>
     </form>
   </dialog>
 

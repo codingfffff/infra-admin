@@ -49,6 +49,7 @@ type app struct {
 	audit           auditLog
 	projects        projectStore
 	uses            useStore
+	alerts          alertStore
 	personal        *infra.Inventory
 	personalMu      sync.Mutex
 	store           *infra.Inventory
@@ -247,7 +248,11 @@ func (a *app) checkAll(ctx context.Context, interval time.Duration) error {
 	if err != nil {
 		return err
 	}
-	return a.scheduleChecks(loginSession{ctx: ctx}, vms)
+	started, err := a.checks.begin(vms)
+	if !started || err != nil {
+		return err
+	}
+	return a.reviewIncidents(ctx, vms, a.checkVMs(loginSession{ctx: ctx}, vms))
 }
 
 func parsePublicOrigin(value, localOrigin string) (string, error) {
@@ -347,6 +352,13 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, vms)
 	}))
 	mux.HandleFunc("POST /api/vms", a.requireBrowser(a.saveVM))
+	mux.HandleFunc("PUT /api/vms", a.requireBrowser(a.editVMs))
+	mux.HandleFunc("GET /api/incidents", a.requireBrowser(a.listIncidents))
+	mux.HandleFunc("GET /api/alerts", a.requireWebAdmin(a.listAlertChannels))
+	mux.HandleFunc("POST /api/alerts", a.requireWebAdmin(a.saveAlertChannel))
+	mux.HandleFunc("PUT /api/alerts/{id}", a.requireWebAdmin(a.saveAlertChannel))
+	mux.HandleFunc("DELETE /api/alerts/{id}", a.requireWebAdmin(a.deleteAlertChannel))
+	mux.HandleFunc("POST /api/alerts/{id}/test", a.requireWebAdmin(a.testAlertChannel))
 	mux.HandleFunc("GET /api/groups", a.requireWebAdmin(func(w http.ResponseWriter, r *http.Request) {
 		groups, err := a.store.Groups()
 		if err != nil {
@@ -664,6 +676,9 @@ func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut && !a.managesVM(w, r, r.PathValue("id")) {
 		return
 	}
+	if !a.mayUseJump(w, r, input.VM) {
+		return
+	}
 	password, err := sshSecret(input.Auth, input.SSHPassword, input.SSHKey, input.SSHPassphrase)
 	if err != nil {
 		writeStoreError(w, err)
@@ -683,6 +698,30 @@ func (a *app) saveVM(w http.ResponseWriter, r *http.Request) {
 	}
 	a.record(requestPrincipal(r).user, action, vm.Alias)
 	writeJSON(w, status, vm)
+}
+
+// mayUseJump keeps a project manager from sending connections through a jump host of someone else's project.
+// Saving other fields of a VM that a system administrator put behind one stays possible.
+func (a *app) mayUseJump(w http.ResponseWriter, r *http.Request, next infra.VM) bool {
+	account := requestPrincipal(r).account
+	if next.Jump == "" || account.Admin {
+		return true
+	}
+	vms, err := a.store.List()
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	if index := slices.IndexFunc(vms, hasID(r.PathValue("id"))); index >= 0 {
+		if old := vms[index]; old.Jump == next.Jump && strings.EqualFold(old.Address, strings.TrimSpace(next.Address)) && old.Port == next.Port {
+			return true
+		}
+	}
+	if index := slices.IndexFunc(vms, hasID(next.Jump)); index < 0 || !account.manages(workspaceName(vms[index])) {
+		writeError(w, http.StatusForbidden, "관리하는 프로젝트의 서버만 점프 호스트로 지정할 수 있습니다")
+		return false
+	}
+	return true
 }
 
 // sshSecret returns the password or prepared key to store, or nothing when the saved one stays.
@@ -771,10 +810,10 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, infra.ErrNotFound), errors.Is(err, infra.ErrGroupNotFound), errors.Is(err, errUserNotFound),
 		errors.Is(err, errProjectNotFound), errors.Is(err, errRequestNotFound),
-		errors.Is(err, errShortcutNotFound):
+		errors.Is(err, errShortcutNotFound), errors.Is(err, errAlertNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, infra.ErrConflict), errors.Is(err, infra.ErrGroupConflict), errors.Is(err, errProjectConflict),
-		errors.Is(err, errRequestConflict):
+		errors.Is(err, errRequestConflict), errors.Is(err, infra.ErrJumpInUse):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		log.Print(err)

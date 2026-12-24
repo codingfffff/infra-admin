@@ -171,6 +171,17 @@ summary { font-weight: 600; cursor: pointer; }
 .servers .named .dot { display: inline-block; margin-right: 8px; }
 .servers .named > span:not(.env, .dot) { margin-right: 8px; }
 #detail-title .env { margin-left: 10px; vertical-align: 4px; }
+/* Editing several VMs */
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 14px 10px 18px; border-radius: 10px; background: var(--accent-wash); }
+.bulk-bar .page-actions { margin-left: auto; }
+.check { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+#bulk-count { color: var(--muted); font-size: 14px; }
+#bulk-message { color: var(--accent); font-weight: 600; }
+#bulk-names { margin-bottom: 16px; overflow-wrap: anywhere; }
+#bulk-start[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); }
+.vm-item.choosing { grid-template-columns: auto minmax(0, 1fr); padding-left: 10px; }
+.ongoing { color: var(--bad); font-weight: 600; }
+.small { font-size: 13px; }
 button.star { width: 36px; min-height: 36px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; }
 button.star[aria-pressed="true"] { color: var(--accent); }
 
@@ -184,7 +195,7 @@ button.star[aria-pressed="true"] { color: var(--accent); }
 :is(#activity-error, #audit-error):not(:empty) { margin-bottom: 12px; }
 .table-wrap { position: relative; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
-:is(#activity-page, #audit-page) table { min-width: 600px; }
+:is(#activity-page, #audit-page, #incidents-page) table { min-width: 600px; }
 th, td { padding: 11px 18px; border-bottom: 1px solid var(--line); }
 tbody tr:last-child td { border-bottom: 0; }
 th { color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
@@ -258,8 +269,8 @@ h3 { margin: 0; font-size: 16px; }
 .devices .row-actions { flex: 0 0 auto; align-items: center; }
 .devices .row-actions select { width: auto; }
 .notice { margin-bottom: 16px; }
-:is(#project-message, #access-message) { margin-bottom: 14px; color: var(--accent); font-weight: 600; }
-:is(#project-error, #access-error) { margin-bottom: 14px; }
+:is(#project-message, #access-message, #incident-message) { margin-bottom: 14px; color: var(--accent); font-weight: 600; }
+:is(#project-error, #access-error, #incident-error) { margin-bottom: 14px; }
 
 .home-servers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 0 18px; }
 .home-servers .section { align-content: start; }

@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS vms (
 
 ALTER TABLE vms ADD COLUMN IF NOT EXISTS auth text NOT NULL DEFAULT '';
 ALTER TABLE vms ADD COLUMN IF NOT EXISTS env text NOT NULL DEFAULT '';
+ALTER TABLE vms ADD COLUMN IF NOT EXISTS jump text NOT NULL DEFAULT '';
 
 -- Favourites and last connections. The administrator created at setup has an empty username.
 CREATE TABLE IF NOT EXISTS server_uses (
@@ -115,6 +116,27 @@ CREATE TABLE IF NOT EXISTS connections (
   seen     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS connections_started ON connections (started DESC);
+
+-- url is encrypted, because chat services put the permission to post in it. An empty project covers every VM.
+CREATE TABLE IF NOT EXISTS alert_channels (
+  id         text PRIMARY KEY,
+  project    text NOT NULL,
+  name       text NOT NULL,
+  url        bytea NOT NULL,
+  last_sent  timestamptz,
+  last_error text NOT NULL
+);
+
+-- A run of failed connection checks. It counts as an incident once failures reaches the limit in alerts.go.
+CREATE TABLE IF NOT EXISTS incidents (
+  id       text PRIMARY KEY,
+  vm_id    text NOT NULL,
+  vm       text NOT NULL,
+  status   text NOT NULL,
+  failures integer NOT NULL,
+  started  timestamptz NOT NULL,
+  ended    timestamptz
+);
 
 CREATE TABLE IF NOT EXISTS audit (
   id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -40,6 +40,7 @@ type VM struct {
 	Env        string   `json:"env,omitempty"` // empty, dev, stg or prd
 	Tags       []string `json:"tags"`
 	HostsIP    string   `json:"hostsIp"`
+	Jump       string   `json:"jump,omitempty"` // ID of the VM that SSH connections go through
 	SkipHosts  bool     `json:"skipHosts,omitempty"`
 }
 
@@ -54,6 +55,7 @@ var (
 	sshUser           = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 	ErrNotFound       = errors.New("VM을 찾을 수 없습니다")
 	ErrConflict       = errors.New("이미 사용 중인 VM 별칭입니다")
+	ErrJumpInUse      = errors.New("다른 서버가 점프 호스트로 사용하고 있습니다. 그 서버의 점프 호스트를 먼저 바꾸세요")
 	ErrGroupNotFound  = errors.New("VM 그룹을 찾을 수 없습니다")
 	ErrGroupConflict  = errors.New("이미 사용 중인 VM 그룹 이름입니다")
 	ErrHostKeyChanged = errors.New("이전에 연결한 SSH 서버의 키와 일치하지 않습니다")
@@ -435,7 +437,40 @@ func (s *Inventory) setHostKey(item *Record, hostKey string) error {
 	return err
 }
 
+// checkJump allows one hop: a jump host is reached directly.
+func (d InventoryData) checkJump(vm VM) error {
+	if vm.Jump == "" {
+		return nil
+	}
+	index := d.index(vm.Jump)
+	switch {
+	case index < 0:
+		return &ValidationError{errors.New("점프 호스트로 쓸 서버를 찾을 수 없습니다")}
+	case vm.Jump == vm.ID:
+		return &ValidationError{errors.New("서버 자신을 점프 호스트로 지정할 수 없습니다")}
+	case d.VMs[index].Jump != "":
+		return &ValidationError{errors.New("다른 점프 호스트를 거치는 서버는 점프 호스트로 쓸 수 없습니다")}
+	case vm.ID != "" && d.jumps(vm.ID):
+		return ErrJumpInUse
+	}
+	return nil
+}
+
+// jumps reports whether other VMs are reached through this one.
+func (d InventoryData) jumps(id string) bool {
+	return slices.ContainsFunc(d.VMs, func(vm Record) bool { return vm.Jump == id })
+}
+
 func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
+	return s.put(id, vm, password, InventoryData.checkJump)
+}
+
+// PutPersonal saves one user's login to a VM of another inventory, which is also where its jump host is.
+func (s *Inventory) PutPersonal(id string, vm VM, password []byte) (VM, error) {
+	return s.put(id, vm, password, func(InventoryData, VM) error { return nil })
+}
+
+func (s *Inventory) put(id string, vm VM, password []byte, checkJump func(InventoryData, VM) error) (VM, error) {
 	vm, err := vm.Validate()
 	if err != nil {
 		return vm, &ValidationError{err}
@@ -457,6 +492,9 @@ func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
 		if slices.ContainsFunc(data.VMs, func(existing Record) bool { return existing.Alias == vm.Alias && existing.ID != id }) {
 			return ErrConflict
 		}
+		if err := checkJump(*data, vm); err != nil {
+			return err
+		}
 		if index < 0 {
 			token, err := RandomToken(16)
 			if err != nil {
@@ -475,7 +513,7 @@ func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
 				return err
 			}
 			item.EncryptedPassword = encrypted
-		case index < 0 || data.VMs[index].Address != vm.Address || data.VMs[index].Port != vm.Port || data.VMs[index].Username != vm.Username || data.VMs[index].Auth != vm.Auth:
+		case index < 0 || data.VMs[index].Address != vm.Address || data.VMs[index].Port != vm.Port || data.VMs[index].Username != vm.Username || data.VMs[index].Auth != vm.Auth || data.VMs[index].Jump != vm.Jump:
 			return &ValidationError{errors.New("새 VM을 등록하거나 SSH 접속 정보를 변경할 때는 SSH 비밀번호 또는 키를 입력하세요")}
 		default:
 			item.EncryptedPassword = data.VMs[index].EncryptedPassword
@@ -485,12 +523,59 @@ func (s *Inventory) Put(id string, vm VM, password []byte) (VM, error) {
 		} else {
 			data.VMs[index] = item
 		}
-		if vm.Group != ungrouped && !slices.Contains(data.Groups, vm.Group) {
-			data.Groups = append(data.Groups, vm.Group)
-		}
+		data.addGroup(vm.Group)
 		return nil
 	})
 	return vm, err
+}
+
+func (d *InventoryData) addGroup(name string) {
+	if name != ungrouped && !slices.Contains(d.Groups, name) {
+		d.Groups = append(d.Groups, name)
+	}
+}
+
+// Edit changes how several VMs are described, all or none. It never changes their address or login.
+func (s *Inventory) Edit(ids []string, change func(*VM) error) error {
+	return s.update(func(data *InventoryData) error {
+		for _, id := range ids {
+			index := data.index(id)
+			if index < 0 {
+				return ErrNotFound
+			}
+			before := data.VMs[index].VM
+			next := before
+			if err := change(&next); err != nil {
+				return err
+			}
+			next, err := next.Validate()
+			if err != nil {
+				return &ValidationError{fmt.Errorf("%s: %w", before.Alias, err)}
+			}
+			next.ID, next.Alias, next.Address, next.Port = before.ID, before.Alias, before.Address, before.Port
+			next.Username, next.Auth, next.Jump, next.VPNAddress = before.Username, before.Auth, before.Jump, before.VPNAddress
+			data.VMs[index].VM = next
+			data.addGroup(next.Group)
+		}
+		return nil
+	})
+}
+
+// Seal encrypts another secret with this inventory's key. Open needs the same context.
+func (s *Inventory) Seal(context string, value []byte) ([]byte, error) {
+	nonce := make([]byte, s.secret.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return s.secret.Seal(nonce, nonce, value, []byte(context)), nil
+}
+
+func (s *Inventory) Open(context string, sealed []byte) ([]byte, error) {
+	size := s.secret.NonceSize()
+	if len(sealed) < size {
+		return nil, errors.New("저장된 비밀 값이 올바르지 않습니다")
+	}
+	return s.secret.Open(nil, sealed[:size], sealed[size:], []byte(context))
 }
 
 func (s *Inventory) Delete(id string) error {
@@ -498,6 +583,9 @@ func (s *Inventory) Delete(id string) error {
 		index := data.index(id)
 		if index < 0 {
 			return ErrNotFound
+		}
+		if data.jumps(id) {
+			return ErrJumpInUse
 		}
 		data.VMs = slices.Delete(data.VMs, index, index+1)
 		return nil

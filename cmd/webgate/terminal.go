@@ -66,7 +66,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 			return
 		}
 		defer clear(pw)
-		if private.Address != vm.Address || private.Port != vm.Port {
+		if private.Address != vm.Address || private.Port != vm.Port || private.Jump != vm.Jump {
 			writeError(w, 409, "서버 주소 변경 후 개인 계정을 다시 등록하세요")
 			return
 		}
@@ -78,7 +78,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 			writeError(w, 400, "VPN 주소가 없습니다")
 			return
 		}
-		vm.Address = vm.VPNAddress
+		vm.Address, vm.Jump = vm.VPNAddress, "" // The VPN route replaces the jump host.
 	}
 	select {
 	case a.terminals <- struct{}{}:
@@ -129,7 +129,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 			return a.store.VerifyAlternateHostKey(original, key)
 		}
 	}
-	client, conn, err := openSSH(ctx, vm, password, verify)
+	client, conn, err := a.connectVM(ctx, vm, password, verify)
 	if err == nil {
 		defer client.Close()
 		stopSSH := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -151,7 +151,11 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		status = "연결 실패"
 		log.Printf("SSH 연결 실패: %s (%T)", vm.Alias, err)
 		message := "SSH 연결에 실패했습니다. 주소와 SSH 계정, 비밀번호 또는 키를 확인하세요."
-		if errors.Is(err, infra.ErrHostKeyChanged) {
+		var jump *jumpError
+		switch {
+		case errors.As(err, &jump):
+			message = "점프 호스트 " + jump.Error()
+		case errors.Is(err, infra.ErrHostKeyChanged):
 			message = infra.ErrHostKeyChanged.Error()
 		}
 		output.status("error", message)
@@ -220,7 +224,59 @@ func (a *app) hostKeyCallback(vm infra.VM) ssh.HostKeyCallback {
 	}
 }
 
-func openSSH(ctx context.Context, vm infra.VM, password []byte, verifyHostKey ssh.HostKeyCallback) (*ssh.Client, net.Conn, error) {
+type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+// connectVM opens SSH to a VM, through its jump host when it has one.
+func (a *app) connectVM(ctx context.Context, vm infra.VM, password []byte, verify ssh.HostKeyCallback) (*ssh.Client, net.Conn, error) {
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	if vm.Jump == "" {
+		return openSSH(ctx, dialer.DialContext, vm, password, verify)
+	}
+	return openSSH(ctx, func(ctx context.Context, network, address string) (net.Conn, error) {
+		jump, secret, err := a.store.SSHCredentials(vm.Jump)
+		if err != nil {
+			return nil, &jumpError{"정보를 읽지 못했습니다", err}
+		}
+		defer clear(secret)
+		client, transport, err := openSSH(ctx, dialer.DialContext, jump, secret, a.hostKeyCallback(jump))
+		if err != nil {
+			reason := jump.Alias + "에 연결하지 못했습니다"
+			if errors.Is(err, infra.ErrHostKeyChanged) {
+				reason = jump.Alias + "의 SSH 서버 키가 이전과 다릅니다"
+			}
+			return nil, &jumpError{reason, err}
+		}
+		conn, err := client.DialContext(ctx, network, address)
+		if err != nil {
+			_ = client.Close()
+			return nil, &jumpError{jump.Alias + "에서 이 서버로 연결하지 못했습니다. 주소와 포트, TCP 포워딩 허용 여부를 확인하세요", errJumpRoute}
+		}
+		return jumpConn{conn, client, transport}, nil
+	}, vm, password, verify)
+}
+
+var errJumpRoute = errors.New("the jump host could not reach the VM")
+
+type jumpError struct {
+	reason string
+	cause  error
+}
+
+func (e *jumpError) Error() string { return e.reason }
+func (e *jumpError) Unwrap() error { return e.cause }
+
+// jumpConn is a connection inside a jump host's SSH connection, which serves nothing else and ends with it.
+// SSH channels have no deadlines, so the outer connection keeps them.
+type jumpConn struct {
+	net.Conn
+	client    *ssh.Client
+	transport net.Conn
+}
+
+func (c jumpConn) SetDeadline(at time.Time) error { return c.transport.SetDeadline(at) }
+func (c jumpConn) Close() error                   { return c.client.Close() }
+
+func openSSH(ctx context.Context, dial dialFunc, vm infra.VM, password []byte, verifyHostKey ssh.HostKeyCallback) (*ssh.Client, net.Conn, error) {
 	auth := ssh.Password(string(password))
 	if vm.Auth == infra.AuthKey {
 		signer, err := ssh.ParsePrivateKey(password)
@@ -230,8 +286,7 @@ func openSSH(ctx context.Context, vm infra.VM, password []byte, verifyHostKey ss
 		auth = ssh.PublicKeys(signer)
 	}
 	address := net.JoinHostPort(vm.Address, strconv.Itoa(vm.Port))
-	dialer := net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, err := dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, nil, err
 	}

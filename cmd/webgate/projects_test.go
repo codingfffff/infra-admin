@@ -37,11 +37,22 @@ func TestProjects(t *testing.T) {
 	if err := a.uses.load(filepath.Join(dir, "favorites.json")); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.alerts.load(filepath.Join(dir, "alerts.json")); err != nil {
+		t.Fatal(err)
+	}
+	if a.personal, err = infra.OpenInventory(filepath.Join(dir, "personal.json"), filepath.Join(dir, "ssh.key")); err != nil {
+		t.Fatal(err)
+	}
 	web := httptest.NewUnstartedServer(a.routes())
 	a.origin = "http://" + web.Listener.Addr().String()
 	web.Start()
 	defer web.Close()
 	testProjects(t, web.URL, a, a)
+	testOperations(t, web.URL, a)
+	var alerts alertStore
+	if err := alerts.load(filepath.Join(dir, "alerts.json")); err != nil || len(alerts.data.Incidents) != 2 {
+		t.Fatalf("incidents were not saved: %+v %v", alerts.data, err)
+	}
 
 	var reopened projectStore
 	if err := reopened.load(filepath.Join(dir, "projects.json")); err != nil {
