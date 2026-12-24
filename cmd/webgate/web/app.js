@@ -10,7 +10,8 @@ const checkAdvice = {
 let activityEvents = [];
 let auditEntries = [];
 const byId = id => document.getElementById(id);
-const state = { vms: [], groups: [], group: '', editId: '', selected: '', user: '', checks: null, document: null, role: '', users: [], projects: [], requests: [], project: '', me: '', mustChange: false };
+const state = { vms: [], groups: [], group: '', editId: '', selected: '', user: '', checks: null, document: null, role: '', users: [], projects: [], requests: [], shortcuts: [], uses: new Map(), project: '', me: '', mustChange: false };
+const envNames = { dev: '개발', stg: '스테이징', prd: '운영' };
 const defaultProject = '기본';
 const projectOf = vm => vm.workspace || defaultProject;
 const ungrouped = '미분류';
@@ -42,6 +43,8 @@ let vmMutationPending = false;
 let accessSnapshot = ''; // the last projects and requests drawn
 const projectDialog = byId('project-dialog');
 const projectForm = byId('project-form');
+const shortcutDialog = byId('shortcut-dialog');
+const shortcutForm = byId('shortcut-form');
 
 const themes = { '': '테마: 자동', light: '테마: 밝게', dark: '테마: 어둡게' };
 function setTheme(name) {
@@ -110,6 +113,7 @@ function showLogin(message = '') {
   byId('activity-rows').replaceChildren();
   byId('space-filter').replaceChildren();
   byId('filter-failed').setAttribute('aria-pressed','false');
+  byId('filter-favorite').setAttribute('aria-pressed','false');
   selectVM('');
   byId('approval').hidden = true;
   byId('devices').replaceChildren();
@@ -129,13 +133,16 @@ function showLogin(message = '') {
   state.groups = [];
   state.projects = [];
   state.requests = [];
+  state.shortcuts = [];
+  state.uses = new Map();
   state.project = '';
   accessSnapshot = '';
   if (projectDialog.open) projectDialog.close();
+  if (shortcutDialog.open) shortcutDialog.close();
   byId('join-form').reset();
   byId('member-form').reset();
   hideTemporaryPassword();
-  for (const id of ['home-projects', 'home-pending-list', 'project-list', 'member-rows', 'known-users', 'pending-list', 'my-requests', 'decided-list', 'user-projects']) byId(id).replaceChildren();
+  for (const id of ['home-favorites', 'home-recent', 'home-shortcuts', 'project-shortcuts', 'home-projects', 'home-pending-list', 'project-list', 'member-rows', 'known-users', 'pending-list', 'my-requests', 'decided-list', 'user-projects']) byId(id).replaceChildren();
   showGroupManagement(false);
   state.user = '';
   byId('user-list').replaceChildren();
@@ -312,7 +319,10 @@ byId('logout').addEventListener('click', async () => {
 });
 
 async function refresh() {
-  [state.vms, state.groups] = await Promise.all([api('vms'), state.role === 'admin' ? api('groups') : []]);
+  const [vms, groups, uses] = await Promise.all([api('vms'), state.role === 'admin' ? api('groups') : [], api('account/servers')]);
+  if (!state.role) return;
+  [state.vms, state.groups] = [vms, groups];
+  setUses(uses);
   state.vms.sort((a, b) => a.group.localeCompare(b.group, 'ko') || a.alias.localeCompare(b.alias));
   showMessage('page-error', '');
   render();
@@ -330,6 +340,82 @@ function action(text, click) {
   button.type = 'button';
   button.addEventListener('click', click);
   return button;
+}
+
+function setUses(uses) {
+  state.uses = new Map(uses.map(use => [use.id, use]));
+}
+
+async function loadUses() {
+  const uses = await api('account/servers');
+  if (!state.role) return;
+  setUses(uses);
+  render();
+}
+
+const isFavorite = vm => Boolean(state.uses.get(vm.id)?.favorite);
+
+async function toggleFavorite(vm) {
+  const favorite = !isFavorite(vm);
+  const mark = value => { state.uses.set(vm.id, { ...state.uses.get(vm.id), id: vm.id, favorite: value }); render(); };
+  mark(favorite);
+  try {
+    await api('vms/' + vm.id + '/favorite', { method: favorite ? 'PUT' : 'DELETE' });
+  } catch (error) {
+    mark(!favorite);
+    handleError(byId('home-page').hidden ? 'page-error' : 'home-error', error);
+  }
+}
+
+function favoriteButton(vm, place) {
+  const favorite = isFavorite(vm);
+  const button = action(favorite ? '★' : '☆', () => toggleFavorite(vm));
+  button.className = 'star';
+  button.dataset.focus = place + 'star:' + vm.id;
+  button.setAttribute('aria-label', vm.alias + ' 즐겨찾기');
+  button.setAttribute('aria-pressed', String(favorite));
+  return button;
+}
+
+const envBadge = vm => envNames[vm.env] ? [element('span', envNames[vm.env], 'env ' + vm.env)] : [];
+
+function agoText(time) {
+  const minutes = Math.floor((Date.now() - new Date(time)) / 60000);
+  if (minutes < 1) return '방금 전';
+  if (minutes < 60) return minutes + '분 전';
+  if (minutes < 1440) return Math.floor(minutes / 60) + '시간 전';
+  if (minutes < 10080) return Math.floor(minutes / 1440) + '일 전';
+  return new Date(time).toLocaleDateString('ko-KR');
+}
+
+function renderHomeServers() {
+  const connected = vm => state.uses.get(vm.id)?.connected;
+  const row = (vm, note, place) => {
+    const check = checkState(vm);
+    const item = element('li');
+    const text = element('div');
+    const name = element('strong', '', 'named');
+    const dot = element('span', '', 'dot ' + check.kind);
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', check.label);
+    dot.title = check.label;
+    name.append(dot, element('span', vm.alias), ...envBadge(vm));
+    text.append(name, element('span', note, 'hint'));
+    const open = action('접속', () => openTerminal(vm));
+    open.dataset.focus = place + 'open:' + vm.id;
+    open.setAttribute('aria-label', vm.alias + ' 터미널 열기');
+    const buttons = element('div', '', 'row-actions');
+    buttons.append(favoriteButton(vm, place), open);
+    item.append(text, buttons);
+    return item;
+  };
+  const favorites = state.vms.filter(isFavorite).sort((a, b) => a.alias.localeCompare(b.alias, 'ko', { numeric: true }));
+  const recent = state.vms.filter(connected).sort((a, b) => new Date(connected(b)) - new Date(connected(a))).slice(0, 5);
+  byId('home-favorites').replaceChildren(...favorites.map(vm => row(vm, projectOf(vm), 'favorite-')));
+  byId('home-recent').replaceChildren(...recent.map(vm => row(vm, agoText(connected(vm)), 'recent-')));
+  byId('home-favorites-empty').hidden = favorites.length > 0;
+  byId('home-recent-empty').hidden = recent.length > 0;
+  byId('home-favorites-section').hidden = byId('home-recent-section').hidden = !state.vms.length;
 }
 
 function render() {
@@ -381,17 +467,29 @@ function render() {
   tagFilter.replaceChildren(new Option('모든 태그', ''), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));
   tagFilter.value = tags.has(currentTag) ? currentTag : '';
 
+  const envFilter = byId('env-filter');
+  const chosenEnv = envFilter.value;
+  const environments = Object.keys(envNames).filter(env => scoped.some(vm => vm.env === env));
+  envFilter.replaceChildren(new Option('모든 환경', ''), ...environments.map(env => new Option(envNames[env], env)));
+  envFilter.value = environments.includes(chosenEnv) ? chosenEnv : '';
+  byId('env-field').hidden = !environments.length;
+  const favoriteFilter = byId('filter-favorite');
+  const favoritesOnly = favoriteFilter.getAttribute('aria-pressed') === 'true';
+  favoriteFilter.hidden = !favoritesOnly && !scoped.some(isFavorite);
+
   const query = search.value.trim().toLocaleLowerCase();
   const visible = scoped.filter(vm => (!state.group || vm.group === state.group)
     && (byId('filter-failed').getAttribute('aria-pressed')!=='true' || Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status))
     && (!tagFilter.value || vm.tags.includes(tagFilter.value))
-    && [vm.alias, vm.address, vm.username, vm.group, vm.owner || '', projectOf(vm), ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
+    && (!envFilter.value || vm.env === envFilter.value)
+    && (!favoritesOnly || isFavorite(vm))
+    && [vm.alias, vm.address, vm.username, envNames[vm.env] || '', vm.group, vm.owner || '', projectOf(vm), ...vm.tags].some(value => value.toLocaleLowerCase().includes(query)));
   const order = byId('vm-sort').value;
   if (order !== 'group') {
     const priority = vm => Number(Object.hasOwn(checkAdvice,state.checks?.vms?.[vm.id]?.status));
     visible.sort((a,b) => (order === 'failure' ? priority(b)-priority(a) : 0) || a.alias.localeCompare(b.alias,'ko',{numeric:true}));
   }
-  byId('reset-filters').hidden = !(query || state.group || spaces.value || tagFilter.value || byId('filter-failed').getAttribute('aria-pressed')==='true');
+  byId('reset-filters').hidden = !(query || state.group || spaces.value || tagFilter.value || envFilter.value || favoritesOnly || byId('filter-failed').getAttribute('aria-pressed')==='true');
   state.visible = visible;
   if (!visible.some(vm => vm.id === state.selected)) selectVM(visible[0]?.id || '');
   const sections = new Map();
@@ -407,6 +505,7 @@ function render() {
     section.append(list);
     return section;
   }));
+  renderHomeServers();
   if (focused && document.activeElement === document.body) {
     document.querySelector('[data-focus="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
   }
@@ -451,14 +550,16 @@ function vmItem(vm) {
   pick.className = 'vm-pick';
   pick.dataset.focus = 'vm:' + vm.id;
   pick.setAttribute('aria-pressed', String(vm.id === state.selected));
-  pick.append(element('span', '', 'dot ' + check.kind), element('span', vm.alias, 'vm-name'), element('span', sshAddress(vm), 'vm-address'),
+  const name = element('span', '', 'vm-name named');
+  name.append(element('span', vm.alias), ...envBadge(vm));
+  pick.append(element('span', '', 'dot ' + check.kind), name, element('span', sshAddress(vm), 'vm-address'),
     element('span', vm.tags.join(', '), 'vm-tags'), element('span', check.label, 'vm-state ' + check.kind));
   pick.addEventListener('dblclick', () => { if (wide.matches) openTerminal(vm); });
   const open = action('접속', () => openTerminal(vm));
   open.className = 'vm-open';
   open.dataset.focus = 'open:' + vm.id;
   open.setAttribute('aria-label', vm.alias + ' 터미널 열기');
-  item.append(pick, open);
+  item.append(pick, favoriteButton(vm, 'list-'), open);
   return item;
 }
 
@@ -544,7 +645,7 @@ function showSection() {
   else if (name === 'groups') showGroupManagement(true);
   if (page === 'activity') loadActivity().catch(error => handleError('activity-error', error));
   if (page === 'audit') loadAudit().catch(error => handleError('audit-error', error));
-  if (page === 'home') loadAccess().catch(error => handleError('home-error', error));
+  if (page === 'home') Promise.all([loadAccess(), loadUses()]).catch(error => handleError('home-error', error));
   if (page === 'projects') openProjects().catch(error => handleError('project-error', error));
   if (page === 'access') loadAccess().catch(error => handleError('access-error', error));
   if (page !== 'users') hideTemporaryPassword();
@@ -825,16 +926,18 @@ function daySelect(selected = 0) {
 
 // loadAccess redraws only after a change, so choices made in the lists survive the regular refresh.
 async function loadAccess() {
-  const [projects, requests] = await Promise.all([api('projects'), api('requests')]);
+  const [projects, requests, shortcuts] = await Promise.all([api('projects'), api('requests'), api('shortcuts')]);
   if (!state.role) return;
-  const snapshot = JSON.stringify([projects, requests]);
+  const snapshot = JSON.stringify([projects, requests, shortcuts]);
   if (snapshot === accessSnapshot) return;
   const joined = list => JSON.stringify(list.map(project => [project.name, project.role, project.vms]));
   const vmsChanged = accessSnapshot && joined(projects) !== joined(state.projects);
   accessSnapshot = snapshot;
   state.projects = projects;
   state.requests = requests;
+  state.shortcuts = shortcuts;
   renderHome();
+  renderShortcuts();
   renderAccess();
   renderProjectList();
   renderProject();
@@ -875,6 +978,74 @@ function renderHome() {
   }));
   byId('home-projects-empty').hidden = projects.length > 0;
 }
+
+// The server accepts only http and https addresses.
+function shortcutItem(item, showProject) {
+  const row = element('li');
+  const link = element('a');
+  link.href = item.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  const note = [showProject ? item.project || '모든 사용자' : '', item.description || new URL(item.url).host].filter(Boolean).join(', ');
+  link.append(element('strong', item.name), element('span', note, 'hint'));
+  row.append(link);
+  if (item.manage) {
+    const edit = action('편집', () => openShortcutForm(item));
+    edit.className = 'quiet';
+    edit.setAttribute('aria-label', item.name + ' 바로가기 편집');
+    row.append(edit);
+  }
+  return row;
+}
+
+function renderShortcuts() {
+  const manager = managedProjects().length > 0;
+  byId('home-shortcuts').replaceChildren(...state.shortcuts.map(item => shortcutItem(item, true)));
+  byId('home-shortcuts-section').hidden = !state.shortcuts.length && !manager;
+  byId('home-shortcuts-empty').hidden = state.shortcuts.length > 0;
+  byId('new-shortcut').hidden = !manager;
+}
+
+function openShortcutForm(item, project) {
+  shortcutForm.reset();
+  shortcutForm.dataset.id = item?.id || '';
+  const { name, url, description, project: target } = shortcutForm.elements;
+  target.replaceChildren(...(state.role === 'admin' ? [new Option('모든 사용자', '')] : []),
+    ...managedProjects().sort((a, b) => a.localeCompare(b, 'ko')).map(value => new Option(value + ' 멤버', value)));
+  target.value = item ? item.project : project ?? target.options[0].value;
+  name.value = item?.name || '';
+  url.value = item?.url || '';
+  description.value = item?.description || '';
+  byId('shortcut-title').textContent = item ? '바로가기 편집' : '바로가기 추가';
+  byId('shortcut-save').textContent = item ? '저장' : '추가';
+  byId('shortcut-delete').hidden = !item;
+  showMessage('shortcut-error', '');
+  shortcutDialog.showModal();
+}
+async function changeShortcut(method, body) {
+  const id = shortcutForm.dataset.id;
+  const buttons = [byId('shortcut-save'), byId('shortcut-delete')];
+  for (const button of buttons) button.disabled = true;
+  try {
+    await api('shortcuts' + (id ? '/' + id : ''), { method, body });
+    shortcutDialog.close();
+    await loadAccess();
+  } catch (error) {
+    handleError(shortcutDialog.open ? 'shortcut-error' : 'home-error', error);
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+shortcutForm.addEventListener('submit', event => {
+  event.preventDefault();
+  changeShortcut(shortcutForm.dataset.id ? 'PUT' : 'POST', Object.fromEntries(new FormData(shortcutForm)));
+});
+byId('shortcut-delete').addEventListener('click', () => {
+  if (window.confirm(shortcutForm.elements.name.value + ' 바로가기를 삭제할까요?')) changeShortcut('DELETE');
+});
+byId('new-shortcut').addEventListener('click', () => openShortcutForm());
+byId('project-new-shortcut').addEventListener('click', () => openShortcutForm(undefined, state.project));
+
 byId('home-search').addEventListener('submit', event => {
   event.preventDefault();
   const query = event.currentTarget.elements.query;
@@ -995,6 +1166,10 @@ function renderProject() {
   byId('project-pending').hidden = !pending;
   byId('join-form').hidden = admin || Boolean(pending) || Boolean(project.role) && !project.expires;
   byId('join-title').textContent = project.role ? '기간 연장 신청' : '참가 신청';
+  const shortcuts = state.shortcuts.filter(item => item.project === project.name);
+  byId('project-shortcuts').replaceChildren(...shortcuts.map(item => shortcutItem(item, false)));
+  byId('project-shortcuts-section').hidden = !shortcuts.length && !project.manage;
+  byId('project-new-shortcut').hidden = !project.manage;
   byId('member-rows').replaceChildren();
   byId('members-empty').hidden = true;
   if (project.manage) loadMembers(project.name).catch(error => handleError('project-error', error));
@@ -1284,7 +1459,7 @@ function openEditor(vm, host) {
   byId('vm-title').textContent = vm ? '서버 편집' : '서버 등록';
   byId('vm-save').textContent = vm ? '저장' : '등록';
   if (vm) {
-    for (const field of ['alias', 'address', 'port', 'username', 'group', 'hostsIp','owner','notes','vpnAddress']) {
+    for (const field of ['alias', 'address', 'port', 'username', 'group', 'env', 'hostsIp','owner','notes','vpnAddress']) {
       vmForm.elements[field].value = vm[field] || '';
     }
     spaces.value = projectOf(vm);
@@ -1468,6 +1643,7 @@ function openTerminal(vm, network = '') {
   item.wrap = element('div', '', 'dock-tab');
   item.wrap.setAttribute('role', 'presentation');
   item.tab = action(name, () => { dock.classList.remove('collapsed'); activateTerminal(item); });
+  item.tab.append(...envBadge(vm));
   item.tab.setAttribute('role', 'tab');
   item.tab.setAttribute('aria-controls', id);
   const close = action('×', () => closeTerminal(item));
@@ -1502,7 +1678,10 @@ function connectTerminal(item) {
     }
     const status = JSON.parse(event.data);
     setTerminalState(item, status.state === 'ready' ? 'ready' : 'closed', status.message);
-    if (item.state === 'ready') item.resize();
+    if (item.state !== 'ready') return;
+    item.resize();
+    state.uses.set(item.vm.id, { favorite: false, ...state.uses.get(item.vm.id), id: item.vm.id, connected: new Date().toISOString() });
+    renderHomeServers();
   });
   socket.addEventListener('close', () => {
     if (item.socket !== socket || item.state === 'closed') return;
@@ -1566,6 +1745,8 @@ initialize().catch(error => showLogin(error.status === 401 ? '' : error.message)
 
 byId('filter-failed').onclick=e=>{const button=e.currentTarget;button.setAttribute('aria-pressed',String(button.getAttribute('aria-pressed')!=='true'));render()};
 byId('space-filter').onchange=render;
+byId('env-filter').onchange=render;
+byId('filter-favorite').onclick=byId('filter-failed').onclick;
 async function loadAudit() {
   const entries = await api('audit');
   if (byId('audit-page').hidden || byId('workspace').hidden) return;
@@ -1614,7 +1795,9 @@ byId('activity-channel').onchange=renderActivity;
 byId('vm-sort').onchange=render;
 byId('reset-filters').onclick=()=>{
  state.group=''; search.value=''; tagFilter.value=''; byId('space-filter').value='';
- byId('filter-failed').setAttribute('aria-pressed','false');render();search.focus();
+ byId('env-filter').value='';
+ for(const id of ['filter-failed','filter-favorite'])byId(id).setAttribute('aria-pressed','false');
+ render();search.focus();
 };
 function renderDetail() {
   const vm = state.vms.find(item => item.id === state.selected);
@@ -1622,14 +1805,14 @@ function renderDetail() {
   if (!vm) return;
   const check = checkState(vm);
   const checkedAt = state.checks?.vms?.[vm.id]?.checkedAt;
-  byId('detail-title').textContent = vm.alias;
+  byId('detail-title').replaceChildren(vm.alias, ...envBadge(vm));
   byId('detail-status').textContent = check.label + (checkedAt ? ', ' + new Date(checkedAt).toLocaleTimeString('ko-KR') + ' 확인' : '');
   showMessage('detail-advice', check.advice);
   byId('network-field').hidden = !vm.vpnAddress;
   byId('detail-edit').hidden = byId('host-key-section').hidden = !managesVM(vm);
   byId('detail-command').textContent = 'infra-admin ' + vm.alias;
   const values = [['SSH 주소', sshAddress(vm)], ['인증', vm.auth === 'key' ? 'SSH 키' : '비밀번호'], ['그룹', vm.group],
-    ['프로젝트', projectOf(vm)], ['태그', vm.tags.join(', ')], ['담당자', vm.owner], ['VPN 주소', vm.vpnAddress], ['메모', vm.notes]];
+    ['프로젝트', projectOf(vm)], ['환경', envNames[vm.env]], ['태그', vm.tags.join(', ')], ['담당자', vm.owner], ['VPN 주소', vm.vpnAddress], ['메모', vm.notes]];
   byId('detail-values').replaceChildren(...values.filter(([, value]) => value).flatMap(([label, value]) => [element('dt', label), element('dd', value)]));
 }
 const selectedVM = () => state.vms.find(vm => vm.id === state.selected);

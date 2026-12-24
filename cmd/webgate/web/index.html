@@ -94,6 +94,16 @@
         <button class="primary">서버 찾기</button>
       </form>
       <section id="home-pending" class="panel section" hidden><h2>처리할 일</h2><ul id="home-pending-list" class="devices"></ul></section>
+      <div class="home-servers">
+        <section class="panel section" id="home-favorites-section"><h2>즐겨찾기</h2><ul id="home-favorites" class="devices servers"></ul>
+          <p id="home-favorites-empty" class="hint">자주 쓰는 서버는 <a href="#vms">서버</a> 목록에서 별을 눌러 추가하세요.</p></section>
+        <section class="panel section" id="home-recent-section"><h2>최근 접속</h2><ul id="home-recent" class="devices servers"></ul>
+          <p id="home-recent-empty" class="hint">접속한 서버가 여기에 표시됩니다.</p></section>
+      </div>
+      <section class="panel section" id="home-shortcuts-section">
+        <header class="section-header"><h2>서비스 바로가기</h2><button type="button" id="new-shortcut">바로가기 추가</button></header>
+        <ul id="home-shortcuts" class="shortcuts"></ul>
+        <p id="home-shortcuts-empty" class="hint">모니터링, 배포 도구, 위키처럼 자주 여는 주소를 추가하세요. 프로젝트 멤버에게 함께 표시됩니다.</p></section>
       <section class="panel section"><h2>내 프로젝트</h2><ul id="home-projects" class="devices"></ul>
         <p id="home-projects-empty" class="hint">참가한 프로젝트가 없습니다. <a href="#projects">프로젝트</a>에서 참가를 신청하세요.</p></section>
     </main>
@@ -128,8 +138,10 @@
         <p id="finder-keys" class="finder-keys"><kbd>/</kbd> 검색 <kbd>↑</kbd><kbd>↓</kbd> 이동 <kbd>Enter</kbd> 접속</p>
         <div id="groups" class="chips" role="group" aria-label="서버 그룹"></div>
         <div class="finder-options">
+          <button type="button" id="filter-favorite" class="toggle" aria-pressed="false" hidden>즐겨찾기</button>
           <button type="button" id="filter-failed" class="warn" aria-pressed="false" hidden></button>
           <label><span class="sr-only">프로젝트</span><select id="space-filter"></select></label>
+          <label id="env-field"><span class="sr-only">환경</span><select id="env-filter"><option value="">모든 환경</option></select></label>
           <label><span class="sr-only">태그</span><select id="tag-filter"><option value="">모든 태그</option></select></label>
           <label><span class="sr-only">정렬</span><select id="vm-sort"><option value="group">그룹순</option><option value="alias">이름순</option><option value="failure">연결 실패 우선</option></select></label>
           <button id="reset-filters" type="button" class="quiet" hidden>필터 초기화</button>
@@ -217,6 +229,10 @@
             <label>기간<select name="days"><option value="0">기한 없음</option><option value="7">7일</option><option value="30" selected>30일</option><option value="90">90일</option></select></label>
             <button class="primary">신청</button>
           </form>
+          <section id="project-shortcuts-section">
+            <header class="section-header"><h3>서비스 바로가기</h3><button type="button" id="project-new-shortcut">바로가기 추가</button></header>
+            <ul id="project-shortcuts" class="shortcuts"></ul>
+          </section>
           <section id="project-members">
             <h3>멤버</h3>
             <div class="table-wrap"><table><thead><tr><th scope="col">이름</th><th scope="col">역할</th><th scope="col">기간</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead><tbody id="member-rows"></tbody></table></div>
@@ -341,7 +357,8 @@
         <label>별칭<input name="alias" required autofocus maxlength="63" placeholder="dev-api-01"></label>
         <label>프로젝트<select name="workspace" required></select></label>
         <label>그룹<select name="group" id="group-options"><option value="미분류">미분류</option></select></label>
-        <label>IP 또는 DNS 이름<input name="address" required maxlength="254" placeholder="10.10.0.12"></label>
+        <label>환경<select name="env"><option value="">지정 안 함</option><option value="dev">개발</option><option value="stg">스테이징</option><option value="prd">운영</option></select></label>
+        <label class="full">IP 또는 DNS 이름<input name="address" required maxlength="254" placeholder="10.10.0.12"></label>
         <label>SSH 포트<input name="port" type="number" min="1" max="65535" value="22" required></label>
         <label>SSH 계정<input name="username" required maxlength="64" placeholder="ubuntu"></label>
         <div class="credentials full">
@@ -389,6 +406,20 @@
       </div>
       <p class="error" id="project-form-error" role="alert" hidden></p>
       <footer class="dialog-actions"><div><button type="button" data-close="project-dialog">취소</button><button type="submit" class="primary" id="project-save">생성</button></div></footer>
+    </form>
+  </dialog>
+
+  <dialog id="shortcut-dialog" aria-labelledby="shortcut-title">
+    <form id="shortcut-form" class="dialog-body">
+      <header class="dialog-header"><h2 id="shortcut-title">바로가기 추가</h2><button class="icon-btn" type="button" data-close="shortcut-dialog" aria-label="닫기">×</button></header>
+      <div class="form-grid">
+        <label>이름<input name="name" maxlength="48" required placeholder="Grafana"></label>
+        <label>표시 대상<select name="project"></select></label>
+        <label class="full">주소<input name="url" type="url" maxlength="2000" required placeholder="https://grafana.example.com"></label>
+        <label class="full">설명<input name="description" maxlength="100" placeholder="서버 상태 대시보드"></label>
+      </div>
+      <p class="error" id="shortcut-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><button type="button" class="danger" id="shortcut-delete" hidden>삭제</button><div><button type="button" data-close="shortcut-dialog">취소</button><button type="submit" class="primary" id="shortcut-save">추가</button></div></footer>
     </form>
   </dialog>
 

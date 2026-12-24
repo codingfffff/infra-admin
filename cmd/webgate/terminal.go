@@ -135,6 +135,9 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		stopSSH := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stopSSH()
 		a.activity.update(id, "접속 중", false)
+		if err := a.uses.markConnected(session.user, vm.ID); err != nil {
+			log.Printf("최근 접속 저장 실패: %v", err)
+		}
 		if cli && forwardPort == "" {
 			go keepShellAlive(ctx, client, ws)
 		}

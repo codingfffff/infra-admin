@@ -34,6 +34,9 @@ func TestProjects(t *testing.T) {
 	if err := a.projects.load(filepath.Join(dir, "projects.json")); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.uses.load(filepath.Join(dir, "favorites.json")); err != nil {
+		t.Fatal(err)
+	}
 	web := httptest.NewUnstartedServer(a.routes())
 	a.origin = "http://" + web.Listener.Addr().String()
 	web.Start()
@@ -46,6 +49,13 @@ func TestProjects(t *testing.T) {
 	}
 	if data, _ := reopened.read(); len(data.Projects) == 0 || len(data.Requests) == 0 {
 		t.Fatalf("projects were not saved: %+v", data)
+	}
+	var uses useStore
+	if err := uses.load(filepath.Join(dir, "favorites.json")); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := uses.list("dev"); len(left) != 0 {
+		t.Fatalf("favourites outlived their VMs: %+v", left)
 	}
 }
 
@@ -197,6 +207,61 @@ func testProjects(t *testing.T, origin string, api, gateway *app) {
 		}
 	}
 
+	// Favourites and recent connections belong to one account and only show VMs it can open.
+	favorite := "/api/vms/" + pay + "/favorite"
+	has(call("GET", "/api/account/servers", "", dev, 200), false, pay)
+	call("PUT", favorite, "", dev, 204)
+	call("PUT", favorite, "", dev, 204)
+	call("PUT", "/api/vms/"+secret+"/favorite", "", dev, 404)
+	call("PUT", "/api/vms/missing/favorite", "", root, 404)
+	has(call("GET", "/api/account/servers", "", dev, 200), true, `"favorite":true`)
+	has(call("GET", "/api/account/servers", "", dev, 200), false, `"connected"`)
+	has(call("GET", "/api/account/servers", "", lead, 200), false, pay)
+	shell(dev, pay).Close()
+	has(call("GET", "/api/account/servers", "", dev, 200), true, `"favorite":true,"connected":"20`)
+	call("DELETE", favorite, "", dev, 204)
+	has(call("GET", "/api/account/servers", "", dev, 200), true, `"favorite":false,"connected":"20`)
+	call("PUT", favorite, "", dev, 204)
+	shell(root, pay).Close()
+	has(call("GET", "/api/account/servers", "", root, 200), true, pay)
+
+	// An environment is one of three. Editing a VM keeps its connection history.
+	labelled := strings.Replace(vm("pay-1", "결제"), "{", `{"env":"prd",`, 1)
+	has(call("PUT", "/api/vms/"+pay, labelled, lead, 200), true, `"env":"prd"`)
+	call("PUT", "/api/vms/"+pay, strings.Replace(labelled, "prd", "live", 1), lead, 400)
+	has(call("GET", "/api/vms", "", dev, 200), true, `"env":"prd"`)
+	has(call("GET", "/api/account/servers", "", dev, 200), true, pay)
+
+	// Shortcuts follow their project. Those without one are for everyone and need a system administrator.
+	link := func(project, name, address string) string {
+		return `{"project":"` + project + `","name":"` + name + `","url":"` + address + `"}`
+	}
+	call("POST", "/api/shortcuts", link("", "위키", "https://wiki.example.com"), lead, 404)
+	call("POST", "/api/shortcuts", link("결제", "그라파나", "https://grafana.example.com/d/1?x=1"), dev, 404)
+	call("POST", "/api/shortcuts", link("보안", "금고", "https://vault.example.com"), lead, 404)
+	call("POST", "/api/shortcuts", link("없음", "금고", "https://vault.example.com"), root, 404)
+	for _, address := range []string{"javascript:alert(1)", "grafana.example.com", "https://", "https://user:pw@example.com", "ftp://example.com", ""} {
+		call("POST", "/api/shortcuts", link("결제", "그라파나", address), lead, 400)
+	}
+	call("POST", "/api/shortcuts", link("결제", " ", "https://example.com"), lead, 400)
+	wiki := "/api/shortcuts/" + id(call("POST", "/api/shortcuts", link("", "위키", "https://wiki.example.com"), root, 201))
+	grafana := "/api/shortcuts/" + id(call("POST", "/api/shortcuts", link("결제", "그라파나", "https://grafana.example.com/d/1?x=1"), lead, 201))
+	vault := "/api/shortcuts/" + id(call("POST", "/api/shortcuts", link("보안", "금고", "https://vault.example.com"), root, 201))
+	links := call("GET", "/api/shortcuts", "", dev, 200)
+	has(links, true, "위키")
+	has(links, true, "그라파나")
+	has(links, false, "금고")
+	has(links, false, `"manage":true`)
+	has(call("GET", "/api/shortcuts", "", boss, 200), false, "그라파나")
+	call("PUT", grafana, link("결제", "내 것", "https://example.com"), dev, 404)
+	call("PUT", vault, link("결제", "내 것", "https://example.com"), lead, 404)
+	call("PUT", grafana, link("보안", "그라파나", "https://example.com"), lead, 404)
+	call("PUT", grafana, link("결제", "대시보드", "https://grafana.example.com"), lead, 200)
+	call("DELETE", wiki, "", lead, 404)
+	call("DELETE", grafana, "", dev, 404)
+	call("DELETE", vault, "", root, 204)
+	call("DELETE", vault, "", root, 404)
+
 	// Renaming keeps members and their open terminals. The end of a grant closes them.
 	ws := shell(dev, pay)
 	call("PUT", "/api/projects/결제", `{"name":"결제 2","description":"새 이름","accepting":true}`, root, 200)
@@ -205,6 +270,7 @@ func testProjects(t *testing.T, origin string, api, gateway *app) {
 	if _, _, err := ws.ReadMessage(); err == nil || !strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("rename closed a valid shell: %v", err)
 	}
+	has(call("GET", "/api/shortcuts", "", dev, 200), true, "대시보드")
 	ws = shell(dev, pay)
 	past := time.Now().Add(-time.Minute)
 	if err := api.users.change("dev", func(user *registeredUser) { user.Memberships[0].Expires = &past }); err != nil {
@@ -214,6 +280,8 @@ func testProjects(t *testing.T, origin string, api, gateway *app) {
 	closed(ws, "the end of the grant")
 	has(call("GET", "/api/vms", "", dev, 200), false, pay)
 	call("GET", "/api/vms/"+pay+"/terminal", "", dev, 403)
+	has(call("GET", "/api/shortcuts", "", dev, 200), false, "대시보드")
+	has(call("GET", "/api/account/servers", "", dev, 200), false, pay)
 
 	// Members can ask for more time, be extended, and leave.
 	again := "/api/requests/" + id(call("POST", "/api/requests", `{"project":"결제 2","reason":"연장"}`, dev, 201))
@@ -263,6 +331,21 @@ func testProjects(t *testing.T, origin string, api, gateway *app) {
 	call("DELETE", path, "", root, 204)
 	if user, _, _ := api.users.find("lead"); len(user.Memberships) != 0 {
 		t.Fatalf("membership outlived its project: %+v", user.Memberships)
+	}
+	links = call("GET", "/api/shortcuts", "", root, 200)
+	has(links, false, "대시보드")
+	has(links, true, "위키")
+	if uses, err := api.uses.list("dev"); err != nil || len(uses) != 0 {
+		t.Fatalf("favourites outlived their VM: %+v %v", uses, err)
+	}
+
+	// A new account with the same name starts without the old one's favourites.
+	call("PUT", "/api/admin/users/boss/vms", `{"vmIds":["`+secret+`"]}`, root, 204)
+	boss = login("boss", "p")
+	call("PUT", "/api/vms/"+secret+"/favorite", "", boss, 204)
+	call("DELETE", "/api/admin/users/boss", "", root, 204)
+	if uses, err := api.uses.list("boss"); err != nil || len(uses) != 0 {
+		t.Fatalf("favourites outlived their account: %+v %v", uses, err)
 	}
 	call("DELETE", "/api/vms/"+secret, "", root, 204)
 	call("POST", "/api/projects", `{"name":"보관"}`, root, 201)

@@ -114,14 +114,14 @@ type sharedInventory struct {
 func (s sharedInventory) load(ctx context.Context, q querier) (infra.InventoryData, error) {
 	var data infra.InventoryData
 	rows, err := q.Query(ctx, `SELECT id, alias, address, port, username, group_name, workspace, owner, notes, vpn_address,
-		hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth FROM vms WHERE scope = $1 ORDER BY position`, s.scope)
+		hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth, env FROM vms WHERE scope = $1 ORDER BY position`, s.scope)
 	if err != nil {
 		return data, err
 	}
 	data.VMs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (infra.Record, error) {
 		var r infra.Record
 		err := row.Scan(&r.ID, &r.Alias, &r.Address, &r.Port, &r.Username, &r.Group, &r.Workspace, &r.Owner, &r.Notes, &r.VPNAddress,
-			&r.HostsIP, &r.SkipHosts, &r.Tags, &r.HostKey, &r.EncryptedPassword, &r.Auth)
+			&r.HostsIP, &r.SkipHosts, &r.Tags, &r.HostKey, &r.EncryptedPassword, &r.Auth, &r.Env)
 		return r, err
 	})
 	if err != nil {
@@ -169,14 +169,15 @@ func (s sharedInventory) Update(change func(*infra.InventoryData) error) error {
 				r.Tags = []string{}
 			}
 			batch.Queue(`INSERT INTO vms (id, scope, alias, address, port, username, group_name, workspace, owner, notes, vpn_address,
-				hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+				hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth, env)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 				ON CONFLICT (id) DO UPDATE SET alias = excluded.alias, address = excluded.address, port = excluded.port,
 				username = excluded.username, group_name = excluded.group_name, workspace = excluded.workspace, owner = excluded.owner,
 				notes = excluded.notes, vpn_address = excluded.vpn_address, hosts_ip = excluded.hosts_ip, skip_hosts = excluded.skip_hosts,
-				tags = excluded.tags, host_key = excluded.host_key, encrypted_password = excluded.encrypted_password, auth = excluded.auth`,
+				tags = excluded.tags, host_key = excluded.host_key, encrypted_password = excluded.encrypted_password, auth = excluded.auth,
+				env = excluded.env`,
 				r.ID, s.scope, r.Alias, r.Address, r.Port, r.Username, r.Group, r.Workspace, r.Owner, r.Notes, r.VPNAddress,
-				r.HostsIP, r.SkipHosts, r.Tags, r.HostKey, r.EncryptedPassword, r.Auth)
+				r.HostsIP, r.SkipHosts, r.Tags, r.HostKey, r.EncryptedPassword, r.Auth, r.Env)
 		}
 		if !slices.Equal(before.Groups, after.Groups) {
 			batch.Queue("DELETE FROM vm_groups WHERE scope = $1", s.scope)
@@ -257,7 +258,14 @@ func loadProjects(ctx context.Context, q querier) (projectData, error) {
 	if err != nil {
 		return data, err
 	}
-	data.Requests, err = pgx.CollectRows(rows, pgx.RowToStructByPos[joinRequest])
+	if data.Requests, err = pgx.CollectRows(rows, pgx.RowToStructByPos[joinRequest]); err != nil {
+		return data, err
+	}
+	rows, err = q.Query(ctx, "SELECT id, project, name, url, description FROM shortcuts")
+	if err != nil {
+		return data, err
+	}
+	data.Shortcuts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[shortcut])
 	return data, err
 }
 
@@ -273,6 +281,7 @@ func (c *cluster) updateProjects(change func(*projectData) error) error {
 		batch := &pgx.Batch{}
 		batch.Queue("DELETE FROM projects")
 		batch.Queue("DELETE FROM join_requests")
+		batch.Queue("DELETE FROM shortcuts")
 		for _, p := range data.Projects {
 			batch.Queue("INSERT INTO projects (name, description, accepting) VALUES ($1, $2, $3)", p.Name, p.Description, p.Accepting)
 		}
@@ -281,8 +290,43 @@ func (c *cluster) updateProjects(change func(*projectData) error) error {
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 				q.ID, q.Username, q.Project, q.Reason, q.Days, q.Status, q.Created, q.DecidedBy, q.DecidedAt)
 		}
+		for _, s := range data.Shortcuts {
+			batch.Queue("INSERT INTO shortcuts (id, project, name, url, description) VALUES ($1, $2, $3, $4, $5)",
+				s.ID, s.Project, s.Name, s.URL, s.Description)
+		}
 		return tx.SendBatch(ctx, batch).Close()
 	})
+}
+
+func (c *cluster) serverUses(user string) ([]serverUse, error) {
+	ctx, cancel := storageContext()
+	defer cancel()
+	rows, err := c.db.Query(ctx, "SELECT vm_id, favorite, connected FROM server_uses WHERE username = $1", user)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[serverUse])
+}
+
+func (c *cluster) setFavorite(user, vmID string, favorite bool) error {
+	return c.saveUse(`INSERT INTO server_uses (username, vm_id, favorite) SELECT $1, id, $3 FROM vms WHERE id = $2
+		ON CONFLICT (username, vm_id) DO UPDATE SET favorite = excluded.favorite`, user, vmID, favorite)
+}
+
+func (c *cluster) markConnected(user, vmID string, at time.Time) error {
+	return c.saveUse(`INSERT INTO server_uses (username, vm_id, connected) SELECT $1, id, $3 FROM vms WHERE id = $2
+		ON CONFLICT (username, vm_id) DO UPDATE SET connected = excluded.connected`, user, vmID, at)
+}
+
+func (c *cluster) forgetUses(user string) error {
+	return c.saveUse("DELETE FROM server_uses WHERE username = $1", user)
+}
+
+func (c *cluster) saveUse(query string, args ...any) error {
+	ctx, cancel := storageContext()
+	defer cancel()
+	_, err := c.db.Exec(ctx, query, args...)
+	return err
 }
 
 func (c *cluster) admin() (adminCredentials, error) {

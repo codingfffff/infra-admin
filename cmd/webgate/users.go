@@ -313,7 +313,7 @@ func (a *app) updateUserGrants(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// deleteUser also removes the personal SSH credentials, which a later account with the same name must not inherit.
+// deleteUser also removes the personal SSH credentials and favourites, which a later account with the same name must not inherit.
 func (a *app) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("username")
 	if name == requestPrincipal(r).user {
@@ -333,6 +333,9 @@ func (a *app) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		err = a.deletePersonal(name)
+	}
+	if err == nil {
+		err = a.uses.forgetUser(name)
 	}
 	if err == nil { // A later account with the same name must not inherit a request either.
 		err = a.projects.update(func(data *projectData) error {

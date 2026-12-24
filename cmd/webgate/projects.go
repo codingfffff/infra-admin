@@ -53,8 +53,9 @@ type joinRequest struct {
 }
 
 type projectData struct {
-	Projects []project     `json:"projects"`
-	Requests []joinRequest `json:"requests"`
+	Projects  []project     `json:"projects"`
+	Requests  []joinRequest `json:"requests"`
+	Shortcuts []shortcut    `json:"shortcuts"`
 }
 
 type projectStore struct {
@@ -98,7 +99,7 @@ func (s *projectStore) update(change func(*projectData) error) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := projectData{Projects: slices.Clone(s.data.Projects), Requests: slices.Clone(s.data.Requests)}
+	next := projectData{Projects: slices.Clone(s.data.Projects), Requests: slices.Clone(s.data.Requests), Shortcuts: slices.Clone(s.data.Shortcuts)}
 	if err := change(&next); err != nil {
 		return err
 	}
@@ -389,6 +390,11 @@ func (a *app) renameProject(previous, name string) error {
 				data.Requests[index].Project = name
 			}
 		}
+		for index := range data.Shortcuts {
+			if data.Shortcuts[index].Project == previous {
+				data.Shortcuts[index].Project = name
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -414,6 +420,7 @@ func (a *app) deleteProject(w http.ResponseWriter, r *http.Request) {
 		err = a.projects.update(func(data *projectData) error {
 			data.Projects = slices.DeleteFunc(data.Projects, func(p project) bool { return p.Name == name })
 			data.Requests = slices.DeleteFunc(data.Requests, func(q joinRequest) bool { return q.Project == name && q.Status == "pending" })
+			data.Shortcuts = slices.DeleteFunc(data.Shortcuts, func(s shortcut) bool { return s.Project == name })
 			return nil
 		})
 	}
