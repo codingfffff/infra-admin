@@ -99,6 +99,10 @@ func (m Model) connectionLabel(id string) string {
 		return "● 키 변경"
 	case "error":
 		return "● 접속 불가"
+	case "jump_failed":
+		return "● 점프 실패"
+	case "jump_route":
+		return "● 점프 후 실패"
 	case "dns_failed":
 		return "● DNS 실패"
 	case "refused":

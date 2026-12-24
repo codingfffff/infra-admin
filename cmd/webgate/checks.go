@@ -166,7 +166,9 @@ func (a *app) scheduleChecks(session loginSession, visible []infra.VM) error {
 	return err
 }
 
-func (a *app) checkVMs(session loginSession, vms []infra.VM) {
+func (a *app) checkVMs(session loginSession, vms []infra.VM) map[string]vmCheck {
+	var mu sync.Mutex
+	results := make(map[string]vmCheck, len(vms))
 	defer a.checks.end()
 	queue := make(chan infra.VM, len(vms))
 	for _, vm := range vms {
@@ -185,10 +187,14 @@ func (a *app) checkVMs(session loginSession, vms []infra.VM) {
 					check = vmCheck{}
 				}
 				a.checks.finish(vm.ID, check)
+				mu.Lock()
+				results[vm.ID] = check
+				mu.Unlock()
 			}
 		})
 	}
 	workers.Wait()
+	return results
 }
 
 func (a *app) checkVM(parent context.Context, id string) string {
@@ -199,7 +205,7 @@ func (a *app) checkVM(parent context.Context, id string) string {
 	defer clear(password)
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	client, _, err := openSSH(ctx, vm, password, a.hostKeyCallback(vm))
+	client, _, err := a.connectVM(ctx, vm, password, a.hostKeyCallback(vm))
 	if err == nil {
 		_ = client.Close()
 		return "ok"
@@ -210,7 +216,12 @@ func (a *app) checkVM(parent context.Context, id string) string {
 func failedCheck(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var network net.Error
+	var jump *jumpError
 	switch {
+	case errors.Is(err, errJumpRoute):
+		return "jump_route"
+	case errors.As(err, &jump):
+		return "jump_failed"
 	case errors.As(err, &dns):
 		return "dns_failed"
 	case errors.Is(err, syscall.ECONNREFUSED) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061)): // WSAECONNREFUSED

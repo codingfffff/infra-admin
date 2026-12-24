@@ -1,16 +1,18 @@
-const checkLabels = {unknown:'미확인',pending:'확인 중',ok:'접속 가능',error:'접속 실패',auth_failed:'인증 실패',key_changed:'서버 키 변경',timeout:'시간 초과',refused:'연결 거부',dns_failed:'DNS 실패'};
+const checkLabels = {unknown:'미확인',pending:'확인 중',ok:'접속 가능',error:'접속 실패',auth_failed:'인증 실패',key_changed:'서버 키 변경',timeout:'시간 초과',refused:'연결 거부',dns_failed:'DNS 실패',jump_failed:'점프 호스트 실패',jump_route:'점프 후 연결 실패'};
 const checkAdvice = {
   dns_failed:'웹 서버에서 등록한 DNS 이름을 해석할 수 있는지 확인하세요.',
   timeout:'Infra Console에서 이 서버로 가는 네트워크 경로와 방화벽을 확인하세요.',
   refused:'서버의 SSH 서비스가 실행 중인지, 등록한 포트에서 수신 중인지 확인하세요.',
   auth_failed:'등록된 기본 SSH 계정과 비밀번호 또는 키를 확인하세요.',
   key_changed:'서버 담당자에게 SSH 호스트 키가 바뀌었는지 확인하세요. 정상적인 변경이면 관리자가 상세 화면에서 서버 키를 초기화할 수 있습니다.',
+  jump_failed:'점프 호스트 자체에 접속할 수 있는지 먼저 확인하세요.',
+  jump_route:'점프 호스트에서 이 서버의 주소와 포트에 닿는지, 점프 호스트가 TCP 포워딩을 허용하는지 확인하세요.',
   error:'등록 주소와 SSH 서비스 상태를 확인하세요.'
 };
 let activityEvents = [];
 let auditEntries = [];
 const byId = id => document.getElementById(id);
-const state = { vms: [], groups: [], group: '', editId: '', selected: '', user: '', checks: null, document: null, role: '', users: [], projects: [], requests: [], shortcuts: [], uses: new Map(), project: '', me: '', mustChange: false };
+const state = { vms: [], groups: [], group: '', editId: '', selected: '', user: '', checks: null, document: null, role: '', users: [], projects: [], requests: [], shortcuts: [], incidents: [], channels: [], bulk: null, uses: new Map(), project: '', me: '', mustChange: false };
 const envNames = { dev: '개발', stg: '스테이징', prd: '운영' };
 const defaultProject = '기본';
 const projectOf = vm => vm.workspace || defaultProject;
@@ -43,6 +45,10 @@ let vmMutationPending = false;
 let accessSnapshot = ''; // the last projects and requests drawn
 const projectDialog = byId('project-dialog');
 const projectForm = byId('project-form');
+const bulkDialog = byId('bulk-dialog');
+const bulkForm = byId('bulk-form');
+const alertDialog = byId('alert-dialog');
+const alertForm = byId('alert-form');
 const shortcutDialog = byId('shortcut-dialog');
 const shortcutForm = byId('shortcut-form');
 
@@ -134,15 +140,19 @@ function showLogin(message = '') {
   state.projects = [];
   state.requests = [];
   state.shortcuts = [];
+  state.incidents = [];
+  state.channels = [];
+  setBulk(null);
+  showMessage('bulk-message', '');
   state.uses = new Map();
   state.project = '';
   accessSnapshot = '';
   if (projectDialog.open) projectDialog.close();
-  if (shortcutDialog.open) shortcutDialog.close();
+  for (const dialog of [shortcutDialog, bulkDialog, alertDialog]) if (dialog.open) dialog.close();
   byId('join-form').reset();
   byId('member-form').reset();
   hideTemporaryPassword();
-  for (const id of ['home-favorites', 'home-recent', 'home-shortcuts', 'project-shortcuts', 'home-projects', 'home-pending-list', 'project-list', 'member-rows', 'known-users', 'pending-list', 'my-requests', 'decided-list', 'user-projects']) byId(id).replaceChildren();
+  for (const id of ['home-incidents', 'alert-channels', 'incident-rows', 'home-favorites', 'home-recent', 'home-shortcuts', 'project-shortcuts', 'home-projects', 'home-pending-list', 'project-list', 'member-rows', 'known-users', 'pending-list', 'my-requests', 'decided-list', 'user-projects']) byId(id).replaceChildren();
   showGroupManagement(false);
   state.user = '';
   byId('user-list').replaceChildren();
@@ -194,6 +204,7 @@ async function loadWorkspace() {
   clearInterval(hostsTimer);
   hostsTimer = setInterval(() => {
     loadAccess().catch(error => { if (error.status === 401) showLogin(error.message); });
+    if (!byId('home-page').hidden || !byId('incidents-page').hidden) loadIncidents().catch(() => {});
     if (!byId('activity-page').hidden) loadActivity().catch(e=>handleError('activity-error',e));
     if (!byId('vm-page').hidden && !state.checks?.running) updateChecks();
     if (!byId('hosts-page').hidden && !hostsDirty()) loadHosts().catch(error => handleError('hosts-message', error));
@@ -491,6 +502,7 @@ function render() {
   }
   byId('reset-filters').hidden = !(query || state.group || spaces.value || tagFilter.value || envFilter.value || favoritesOnly || byId('filter-failed').getAttribute('aria-pressed')==='true');
   state.visible = visible;
+  renderBulk();
   if (!visible.some(vm => vm.id === state.selected)) selectVM(visible[0]?.id || '');
   const sections = new Map();
   for (const vm of visible) {
@@ -543,7 +555,7 @@ function sshAddress(vm) {
 }
 
 function vmItem(vm) {
-  const item = element('li', '', 'vm-item' + (vm.id === state.selected ? ' selected' : ''));
+  const item = element('li', '', 'vm-item' + (vm.id === state.selected ? ' selected' : '') + (state.bulk ? ' choosing' : ''));
   item.dataset.vm = vm.id;
   const check = checkState(vm);
   const pick = action('', () => { selectVM(vm.id); openSheet(); });
@@ -559,9 +571,206 @@ function vmItem(vm) {
   open.className = 'vm-open';
   open.dataset.focus = 'open:' + vm.id;
   open.setAttribute('aria-label', vm.alias + ' 터미널 열기');
-  item.append(pick, favoriteButton(vm, 'list-'), open);
+  if (!state.bulk) {
+    item.append(pick, favoriteButton(vm, 'list-'), open);
+    return item;
+  }
+  const box = element('input');
+  box.type = 'checkbox';
+  box.checked = state.bulk.has(vm.id);
+  box.disabled = !managesVM(vm);
+  box.dataset.focus = 'bulk:' + vm.id;
+  box.setAttribute('aria-label', vm.alias + ' 선택');
+  box.addEventListener('change', () => {
+    if (box.checked) state.bulk.add(vm.id);
+    else state.bulk.delete(vm.id);
+    renderBulk();
+  });
+  item.append(box, pick);
   return item;
 }
+
+// Choosing lasts across searches, so VMs from different filters can be edited together.
+function setBulk(chosen) {
+  if (state.bulk === chosen) return;
+  state.bulk = chosen;
+  byId('bulk-start').setAttribute('aria-pressed', String(Boolean(chosen)));
+  if (state.role) render();
+}
+
+function renderBulk() {
+  byId('bulk-bar').hidden = !state.bulk;
+  if (!state.bulk) return;
+  const managed = new Set(state.vms.filter(managesVM).map(vm => vm.id));
+  for (const id of state.bulk) if (!managed.has(id)) state.bulk.delete(id);
+  const shown = state.visible.filter(vm => managed.has(vm.id));
+  const chosen = shown.filter(vm => state.bulk.has(vm.id)).length;
+  const all = byId('bulk-all');
+  all.checked = shown.length > 0 && chosen === shown.length;
+  all.indeterminate = chosen > 0 && chosen < shown.length;
+  all.disabled = !shown.length;
+  byId('bulk-count').textContent = state.bulk.size + '대 선택' + (state.bulk.size > chosen ? ' (목록에 없는 ' + (state.bulk.size - chosen) + '대 포함)' : '');
+  byId('bulk-edit').disabled = !state.bulk.size;
+}
+
+byId('bulk-start').addEventListener('click', () => { showMessage('bulk-message', ''); setBulk(state.bulk ? null : new Set()); });
+byId('bulk-cancel').addEventListener('click', () => { setBulk(null); byId('bulk-start').focus(); });
+byId('bulk-all').addEventListener('change', event => {
+  for (const vm of state.visible.filter(managesVM)) {
+    if (event.target.checked) state.bulk.add(vm.id);
+    else state.bulk.delete(vm.id);
+  }
+  render();
+});
+byId('bulk-edit').addEventListener('click', () => {
+  const vms = state.vms.filter(vm => state.bulk.has(vm.id));
+  bulkForm.reset();
+  const keep = () => new Option('바꾸지 않음', 'keep');
+  const groups = [...new Set([ungrouped, ...state.groups, ...state.vms.map(vm => vm.group)])];
+  bulkForm.elements.group.replaceChildren(keep(), ...groups.map(name => new Option(name, 'to:' + name)));
+  bulkForm.elements.workspace.replaceChildren(keep(), ...managedProjects().sort((a, b) => a.localeCompare(b, 'ko')).map(name => new Option(name, 'to:' + name)));
+  byId('bulk-tags').replaceChildren(...[...new Set(vms.flatMap(vm => vm.tags))].sort().map(tag => new Option(tag)));
+  byId('bulk-title').textContent = '서버 ' + vms.length + '대 편집';
+  byId('bulk-names').textContent = vms.slice(0, 8).map(vm => vm.alias).join(', ') + (vms.length > 8 ? ' 외 ' + (vms.length - 8) + '대' : '');
+  showMessage('bulk-error', '');
+  bulkDialog.showModal();
+});
+const splitTags = value => value.split(',').map(tag => tag.trim()).filter(Boolean);
+bulkForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const { env, group, workspace, owner, addTags, removeTags } = bulkForm.elements;
+  const body = { ids: [...state.bulk] };
+  if (env.value !== 'keep') body.env = env.value;
+  if (group.value !== 'keep') body.group = group.value.slice(3);
+  if (workspace.value !== 'keep') body.workspace = workspace.value.slice(3);
+  if (owner.value.trim()) body.owner = owner.value.trim();
+  if (splitTags(addTags.value).length) body.addTags = splitTags(addTags.value);
+  if (splitTags(removeTags.value).length) body.removeTags = splitTags(removeTags.value);
+  if (Object.keys(body).length === 1) {
+    showMessage('bulk-error', '바꿀 항목을 하나 이상 선택하세요.');
+    return;
+  }
+  byId('bulk-save').disabled = true;
+  try {
+    await api('vms', { method: 'PUT', body });
+    bulkDialog.close();
+    setBulk(null);
+    showMessage('bulk-message', '서버 ' + body.ids.length + '대를 저장했습니다.');
+    await Promise.all([refresh(), loadAccess()]);
+  } catch (error) {
+    handleError(bulkDialog.open ? 'bulk-error' : 'page-error', error);
+  } finally {
+    byId('bulk-save').disabled = false;
+  }
+});
+
+function spanText(from, to) {
+  const minutes = Math.max(1, Math.round((new Date(to) - new Date(from)) / 60000));
+  if (minutes < 60) return minutes + '분';
+  if (minutes < 1440) return Math.floor(minutes / 60) + '시간 ' + minutes % 60 + '분';
+  return Math.floor(minutes / 1440) + '일 ' + Math.floor(minutes / 60) % 24 + '시간';
+}
+
+async function loadIncidents() {
+  const incidents = await api('incidents');
+  if (!state.role) return;
+  state.incidents = incidents;
+  renderIncidents();
+}
+
+function renderIncidents() {
+  const current = item => state.vms.find(vm => vm.id === item.vmId);
+  const open = state.incidents.filter(item => !item.ended && current(item));
+  byId('home-incidents').replaceChildren(...open.map(item => {
+    const vm = current(item);
+    const row = listRow('', (checkLabels[item.status] || checkLabels.error) + ', ' + spanText(item.started, new Date()) + '째 접속할 수 없습니다.',
+      action('자세히', () => { showServers('', vm.alias); selectVM(vm.id); }));
+    const name = row.querySelector('strong');
+    name.className = 'named';
+    name.append(element('span', vm.alias), ...envBadge(vm));
+    return row;
+  }));
+  byId('home-incidents-section').hidden = !open.length;
+  const time = value => new Date(value).toLocaleString('ko-KR');
+  byId('incident-rows').replaceChildren(...state.incidents.map(item => {
+    const row = element('tr');
+    row.append(element('td', current(item)?.alias || item.vm), element('td', checkLabels[item.status] || checkLabels.error), element('td', time(item.started)),
+      element('td', item.ended ? time(item.ended) : '진행 중', item.ended ? '' : 'ongoing'), element('td', spanText(item.started, item.ended || new Date())));
+    return row;
+  }));
+  byId('incidents-empty').hidden = state.incidents.length > 0;
+}
+
+async function loadChannels() {
+  const channels = await api('alerts');
+  if (state.role !== 'admin') return;
+  state.channels = channels;
+  byId('alert-channels').replaceChildren(...channels.map(item => {
+    const status = item.lastError ? '최근 전송 실패: ' + item.lastError : item.lastSent ? '마지막 전송 ' + new Date(item.lastSent).toLocaleString('ko-KR') : '아직 보낸 알림이 없습니다.';
+    const test = action('시험 전송', event => testChannel(item, event.currentTarget));
+    const edit = action('편집', () => openAlertForm(item));
+    test.setAttribute('aria-label', item.name + ' 시험 전송');
+    edit.setAttribute('aria-label', item.name + ' 편집');
+    const row = listRow(item.name, [item.project || '모든 서버', item.host].filter(Boolean).join(', '), test, edit);
+    row.firstChild.append(element('span', status, item.lastError ? 'error block small' : 'hint block'));
+    return row;
+  }));
+  byId('alert-channels-empty').hidden = channels.length > 0;
+}
+
+async function testChannel(item, button) {
+  button.disabled = true;
+  showMessage('incident-error', '');
+  showMessage('incident-message', '');
+  try {
+    await api('alerts/' + item.id + '/test', { method: 'POST' });
+    showMessage('incident-message', item.name + '에 시험 알림을 보냈습니다.');
+  } catch (error) {
+    handleError('incident-error', error);
+  } finally {
+    button.disabled = false;
+  }
+  if (state.role) await loadChannels().catch(error => handleError('incident-error', error));
+}
+
+function openAlertForm(item) {
+  alertForm.reset();
+  alertForm.dataset.id = item?.id || '';
+  const { name, project, url } = alertForm.elements;
+  project.replaceChildren(new Option('모든 서버', ''), ...managedProjects().sort((a, b) => a.localeCompare(b, 'ko')).map(value => new Option(value + ' 프로젝트', value)));
+  name.value = item?.name || '';
+  project.value = item?.project || '';
+  url.required = !item;
+  byId('alert-url-hint').textContent = item ? '저장된 주소를 그대로 쓰려면 비워 두세요.' : '메신저에서 만든 수신 웹훅 주소입니다. 암호화해 저장하고 다시 표시하지 않습니다.';
+  byId('alert-title').textContent = item ? '알림 채널 편집' : '알림 채널 추가';
+  byId('alert-save').textContent = item ? '저장' : '추가';
+  byId('alert-delete').hidden = !item;
+  showMessage('alert-error', '');
+  alertDialog.showModal();
+}
+
+async function changeChannel(method, body) {
+  const id = alertForm.dataset.id;
+  const buttons = [byId('alert-save'), byId('alert-delete')];
+  for (const button of buttons) button.disabled = true;
+  try {
+    await api('alerts' + (id ? '/' + id : ''), { method, body });
+    alertDialog.close();
+    await loadChannels();
+  } catch (error) {
+    handleError(alertDialog.open ? 'alert-error' : 'incident-error', error);
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+alertForm.addEventListener('submit', event => {
+  event.preventDefault();
+  changeChannel(alertForm.dataset.id ? 'PUT' : 'POST', Object.fromEntries(new FormData(alertForm)));
+});
+byId('alert-delete').addEventListener('click', () => {
+  if (window.confirm(alertForm.elements.name.value + ' 알림 채널을 삭제할까요?')) changeChannel('DELETE');
+});
+byId('new-alert').addEventListener('click', () => openAlertForm());
 
 // selectVM leaves the personal account form alone while the same VM stays selected, so a refresh never clears typing.
 function selectVM(id) {
@@ -622,7 +831,7 @@ async function updateChecks(start = false) {
 
 byId('check-vms').addEventListener('click', () => updateChecks(true));
 
-const pages = { home: 'home-page', vms: 'vm-page', activity: 'activity-page', audit: 'audit-page', projects: 'projects-page', access: 'access-page', users: 'users-page', hosts: 'hosts-page', cli: 'cli-page', settings: 'settings-page' };
+const pages = { home: 'home-page', vms: 'vm-page', activity: 'activity-page', audit: 'audit-page', incidents: 'incidents-page', projects: 'projects-page', access: 'access-page', users: 'users-page', hosts: 'hosts-page', cli: 'cli-page', settings: 'settings-page' };
 
 function showSection() {
   if (byId('workspace').hidden) return;
@@ -636,16 +845,19 @@ function showSection() {
   for (const [key, id] of Object.entries(pages)) byId(id).hidden = key !== page;
   for (const link of document.querySelectorAll('[data-page]')) {
     link.hidden = 'admin' in link.dataset && !admin;
-    if (link.dataset.page === (page === 'audit' ? 'activity' : page)) link.setAttribute('aria-current', 'page');
+    if (link.dataset.page === (['audit', 'incidents'].includes(page) ? 'activity' : page)) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   manageGroups.hidden = byId('open-host-import').hidden = !admin;
-  byId('new-vm').hidden = !managedProjects().length;
+  byId('new-vm').hidden = byId('bulk-start').hidden = !managedProjects().length;
+  if (page !== 'vms') { setBulk(null); showMessage('bulk-message', ''); }
   if (page !== 'vms' || !admin) showGroupManagement(false);
   else if (name === 'groups') showGroupManagement(true);
   if (page === 'activity') loadActivity().catch(error => handleError('activity-error', error));
   if (page === 'audit') loadAudit().catch(error => handleError('audit-error', error));
-  if (page === 'home') Promise.all([loadAccess(), loadUses()]).catch(error => handleError('home-error', error));
+  if (page !== 'incidents') showMessage('incident-message', '');
+  if (page === 'incidents') Promise.all([loadIncidents(), loadChannels()]).catch(error => handleError('incident-error', error));
+  if (page === 'home') Promise.all([loadAccess(), loadUses(), loadIncidents()]).catch(error => handleError('home-error', error));
   if (page === 'projects') openProjects().catch(error => handleError('project-error', error));
   if (page === 'access') loadAccess().catch(error => handleError('access-error', error));
   if (page !== 'users') hideTemporaryPassword();
@@ -941,7 +1153,7 @@ async function loadAccess() {
   renderAccess();
   renderProjectList();
   renderProject();
-  byId('new-vm').hidden = !managedProjects().length;
+  byId('new-vm').hidden = byId('bulk-start').hidden = !managedProjects().length;
   if (vmsChanged) await refresh();
   else renderDetail();
 }
@@ -1445,16 +1657,26 @@ function resetHostImport() {
   showMessage('host-import-error', '');
 }
 
+const jumpName = vm => state.vms.find(item => item.id === vm.jump)?.alias || '관리자가 지정한 서버';
+
 function openEditor(vm, host) {
   if (vmMutationPending) return;
   state.editId = vm?.id || '';
   vmForm.reset();
   byId('password-hint').textContent = vm
-    ? '기존 비밀번호나 키를 유지하려면 비워 두세요. 주소, 포트, 계정 또는 인증 방식을 바꾸면 다시 입력해야 합니다.'
+    ? '기존 비밀번호나 키를 유지하려면 비워 두세요. 주소, 포트, 계정, 인증 방식 또는 점프 호스트를 바꾸면 다시 입력해야 합니다.'
     : '암호화해 저장하고 이 서버에 접속할 때 사용합니다.';
   showMessage('vm-error', '');
   const spaces = vmForm.elements.workspace;
   spaces.replaceChildren(...managedProjects().sort((a, b) => a.localeCompare(b, 'ko')).map(name => new Option(name)));
+  // One hop only: a VM that is reached through another, or that others go through, cannot be combined further.
+  const jumps = vmForm.elements.jump;
+  const reused = vm && state.vms.some(item => item.jump === vm.id);
+  const hosts = reused ? [] : state.vms.filter(item => item.id !== vm?.id && !item.jump && managesVM(item)).map(item => new Option(item.alias, item.id));
+  jumps.replaceChildren(new Option('없음, 직접 접속', ''), ...hosts);
+  if (vm?.jump && !hosts.some(option => option.value === vm.jump)) jumps.append(new Option(jumpName(vm), vm.jump));
+  jumps.value = vm?.jump || '';
+  byId('jump-hint').textContent = reused ? '다른 서버의 점프 호스트로 쓰고 있어 직접 접속만 할 수 있습니다.' : 'Infra Console에서 바로 닿지 않는 서버라면 거쳐 갈 서버를 고르세요.';
   byId('delete-vm').hidden = !vm;
   byId('vm-title').textContent = vm ? '서버 편집' : '서버 등록';
   byId('vm-save').textContent = vm ? '저장' : '등록';
@@ -1812,7 +2034,7 @@ function renderDetail() {
   byId('detail-edit').hidden = byId('host-key-section').hidden = !managesVM(vm);
   byId('detail-command').textContent = 'infra-admin ' + vm.alias;
   const values = [['SSH 주소', sshAddress(vm)], ['인증', vm.auth === 'key' ? 'SSH 키' : '비밀번호'], ['그룹', vm.group],
-    ['프로젝트', projectOf(vm)], ['환경', envNames[vm.env]], ['태그', vm.tags.join(', ')], ['담당자', vm.owner], ['VPN 주소', vm.vpnAddress], ['메모', vm.notes]];
+    ['프로젝트', projectOf(vm)], ['환경', envNames[vm.env]], ['태그', vm.tags.join(', ')], ['담당자', vm.owner], ['점프 호스트', vm.jump && jumpName(vm)], ['VPN 주소', vm.vpnAddress], ['메모', vm.notes]];
   byId('detail-values').replaceChildren(...values.filter(([, value]) => value).flatMap(([label, value]) => [element('dt', label), element('dd', value)]));
 }
 const selectedVM = () => state.vms.find(vm => vm.id === state.selected);

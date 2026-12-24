@@ -114,14 +114,14 @@ type sharedInventory struct {
 func (s sharedInventory) load(ctx context.Context, q querier) (infra.InventoryData, error) {
 	var data infra.InventoryData
 	rows, err := q.Query(ctx, `SELECT id, alias, address, port, username, group_name, workspace, owner, notes, vpn_address,
-		hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth, env FROM vms WHERE scope = $1 ORDER BY position`, s.scope)
+		hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth, env, jump FROM vms WHERE scope = $1 ORDER BY position`, s.scope)
 	if err != nil {
 		return data, err
 	}
 	data.VMs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (infra.Record, error) {
 		var r infra.Record
 		err := row.Scan(&r.ID, &r.Alias, &r.Address, &r.Port, &r.Username, &r.Group, &r.Workspace, &r.Owner, &r.Notes, &r.VPNAddress,
-			&r.HostsIP, &r.SkipHosts, &r.Tags, &r.HostKey, &r.EncryptedPassword, &r.Auth, &r.Env)
+			&r.HostsIP, &r.SkipHosts, &r.Tags, &r.HostKey, &r.EncryptedPassword, &r.Auth, &r.Env, &r.Jump)
 		return r, err
 	})
 	if err != nil {
@@ -169,15 +169,15 @@ func (s sharedInventory) Update(change func(*infra.InventoryData) error) error {
 				r.Tags = []string{}
 			}
 			batch.Queue(`INSERT INTO vms (id, scope, alias, address, port, username, group_name, workspace, owner, notes, vpn_address,
-				hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth, env)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+				hosts_ip, skip_hosts, tags, host_key, encrypted_password, auth, env, jump)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 				ON CONFLICT (id) DO UPDATE SET alias = excluded.alias, address = excluded.address, port = excluded.port,
 				username = excluded.username, group_name = excluded.group_name, workspace = excluded.workspace, owner = excluded.owner,
 				notes = excluded.notes, vpn_address = excluded.vpn_address, hosts_ip = excluded.hosts_ip, skip_hosts = excluded.skip_hosts,
 				tags = excluded.tags, host_key = excluded.host_key, encrypted_password = excluded.encrypted_password, auth = excluded.auth,
-				env = excluded.env`,
+				env = excluded.env, jump = excluded.jump`,
 				r.ID, s.scope, r.Alias, r.Address, r.Port, r.Username, r.Group, r.Workspace, r.Owner, r.Notes, r.VPNAddress,
-				r.HostsIP, r.SkipHosts, r.Tags, r.HostKey, r.EncryptedPassword, r.Auth, r.Env)
+				r.HostsIP, r.SkipHosts, r.Tags, r.HostKey, r.EncryptedPassword, r.Auth, r.Env, r.Jump)
 		}
 		if !slices.Equal(before.Groups, after.Groups) {
 			batch.Queue("DELETE FROM vm_groups WHERE scope = $1", s.scope)
@@ -293,6 +293,66 @@ func (c *cluster) updateProjects(change func(*projectData) error) error {
 		for _, s := range data.Shortcuts {
 			batch.Queue("INSERT INTO shortcuts (id, project, name, url, description) VALUES ($1, $2, $3, $4, $5)",
 				s.ID, s.Project, s.Name, s.URL, s.Description)
+		}
+		return tx.SendBatch(ctx, batch).Close()
+	})
+}
+
+func (c *cluster) alertData() (alertData, error) {
+	ctx, cancel := storageContext()
+	defer cancel()
+	return loadAlerts(ctx, c.db)
+}
+
+func loadAlerts(ctx context.Context, q querier) (alertData, error) {
+	var data alertData
+	rows, err := q.Query(ctx, "SELECT id, project, name, url, last_sent, last_error FROM alert_channels ORDER BY name, id")
+	if err != nil {
+		return data, err
+	}
+	if data.Channels, err = pgx.CollectRows(rows, pgx.RowToStructByPos[alertChannel]); err != nil {
+		return data, err
+	}
+	rows, err = q.Query(ctx, "SELECT id, vm_id, vm, status, failures, started, ended FROM incidents ORDER BY started, id")
+	if err != nil {
+		return data, err
+	}
+	data.Incidents, err = pgx.CollectRows(rows, pgx.RowToStructByPos[incident])
+	return data, err
+}
+
+func (c *cluster) updateAlerts(change func(*alertData) error) error {
+	return c.exclusive("alerts", func(ctx context.Context, tx pgx.Tx) error {
+		before, err := loadAlerts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		after := before.clone()
+		if err := change(&after); err != nil {
+			return err
+		}
+		batch := &pgx.Batch{}
+		if !reflect.DeepEqual(before.Channels, after.Channels) {
+			batch.Queue("DELETE FROM alert_channels")
+			for _, item := range after.Channels {
+				batch.Queue("INSERT INTO alert_channels (id, project, name, url, last_sent, last_error) VALUES ($1, $2, $3, $4, $5, $6)",
+					item.ID, item.Project, item.Name, item.URL, item.LastSent, item.LastError)
+			}
+		}
+		saved := make(map[string]incident, len(before.Incidents))
+		for _, item := range before.Incidents {
+			saved[item.ID] = item
+		}
+		for _, item := range after.Incidents {
+			if old, ok := saved[item.ID]; !ok || !reflect.DeepEqual(old, item) {
+				batch.Queue(`INSERT INTO incidents (id, vm_id, vm, status, failures, started, ended) VALUES ($1, $2, $3, $4, $5, $6, $7)
+					ON CONFLICT (id) DO UPDATE SET vm = excluded.vm, status = excluded.status, failures = excluded.failures, ended = excluded.ended`,
+					item.ID, item.VMID, item.VM, item.Status, item.Failures, item.Started, item.Ended)
+			}
+			delete(saved, item.ID)
+		}
+		for id := range saved {
+			batch.Queue("DELETE FROM incidents WHERE id = $1", id)
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	})

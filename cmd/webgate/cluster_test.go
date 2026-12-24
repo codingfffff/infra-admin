@@ -43,11 +43,11 @@ func TestCluster(t *testing.T) {
 		return &app{cluster: c, role: role, terminals: make(chan struct{}, 8)}
 	}
 	api, gateway := open(roleAPI), open(roleGateway)
-	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests, server_uses, shortcuts")
+	_, err := api.cluster.db.Exec(ctx, "TRUNCATE admin, users, vms, vm_groups, hosts_overrides, connections, projects, join_requests, server_uses, shortcuts, alert_channels, incidents")
 	must(err)
 	must(api.cluster.redis.FlushDB(ctx).Err())
 	// A database created before SSH keys and the audit log is upgraded at startup.
-	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth, DROP COLUMN env; DROP TABLE audit, projects, join_requests, server_uses, shortcuts;
+	_, err = api.cluster.db.Exec(ctx, `ALTER TABLE vms DROP COLUMN auth, DROP COLUMN env, DROP COLUMN jump; DROP TABLE audit, projects, join_requests, server_uses, shortcuts, alert_channels, incidents;
 		ALTER TABLE users DROP COLUMN memberships, DROP COLUMN is_admin, DROP COLUMN disabled, DROP COLUMN must_change, DROP COLUMN last_login;
 		INSERT INTO users (username, name, phone, organization, password_hash, workspaces) VALUES ('old', '이름', '', '', 'x', '{개발,운영}')`)
 	must(err)
@@ -77,7 +77,21 @@ func TestCluster(t *testing.T) {
 	_, err = saveAdmin(filepath.Join(old, "admin.json"), "admin", []byte("admin-password"))
 	must(err)
 	must(os.WriteFile(filepath.Join(old, "favorites.json"), []byte(`{"":[{"id":"`+vm.ID+`","favorite":true,"connected":"2026-01-02T03:04:05Z"}]}`), 0600))
+	source := &app{store: files}
+	sealed, err := files.Seal(alertChannel{ID: "1"}.context(), []byte("https://chat.example.com/secret"))
+	must(err)
+	source.alerts.path = filepath.Join(old, "alerts.json")
+	must(source.alerts.update(func(data *alertData) error {
+		data.Channels = []alertChannel{{ID: "1", Name: "옛 채널", URL: sealed}}
+		return nil
+	}))
 	must(api.importFrom(old))
+	if data, err := gateway.alerts.read(); err != nil || len(data.Channels) != 1 {
+		t.Fatalf("imported alert channels: %+v %v", data, err)
+	} else if address, err := gateway.openAlertURL(data.Channels[0]); err != nil || address != "https://chat.example.com/secret" {
+		t.Fatalf("imported webhook: %q %v", address, err)
+	}
+	must(api.alerts.update(func(data *alertData) error { data.Channels = nil; return nil }))
 	if uses, err := gateway.uses.list(""); err != nil || len(uses) != 1 || !uses[0].Favorite || uses[0].Connected.Year() != 2026 {
 		t.Fatalf("imported favourites: %+v %v", uses, err)
 	}
@@ -280,6 +294,7 @@ func TestCluster(t *testing.T) {
 
 	testCLIApproval(t, web.URL, admin)
 	testProjects(t, web.URL, api, gateway)
+	testOperations(t, web.URL, gateway)
 
 	// A key stored by the api service is used by the gateway.
 	signer, private := testssh.Key(t)

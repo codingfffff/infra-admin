@@ -397,6 +397,16 @@ func (a *app) renameProject(previous, name string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		err = a.alerts.update(func(data *alertData) error {
+			for index := range data.Channels {
+				if data.Channels[index].Project == previous {
+					data.Channels[index].Project = name
+				}
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -421,6 +431,12 @@ func (a *app) deleteProject(w http.ResponseWriter, r *http.Request) {
 			data.Projects = slices.DeleteFunc(data.Projects, func(p project) bool { return p.Name == name })
 			data.Requests = slices.DeleteFunc(data.Requests, func(q joinRequest) bool { return q.Project == name && q.Status == "pending" })
 			data.Shortcuts = slices.DeleteFunc(data.Shortcuts, func(s shortcut) bool { return s.Project == name })
+			return nil
+		})
+	}
+	if err == nil {
+		err = a.alerts.update(func(data *alertData) error {
+			data.Channels = slices.DeleteFunc(data.Channels, func(c alertChannel) bool { return c.Project == name })
 			return nil
 		})
 	}

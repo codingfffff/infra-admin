@@ -92,8 +92,24 @@ func serve(conn net.Conn, config *ssh.ServerConfig) {
 				Origin     string
 				OriginPort uint32
 			}
-			if ssh.Unmarshal(channel.ExtraData(), &target) != nil || target.Host != "127.0.0.1" || target.Port != 5432 {
+			if ssh.Unmarshal(channel.ExtraData(), &target) != nil || target.Host != "127.0.0.1" {
 				_ = channel.Reject(ssh.Prohibited, "unexpected destination")
+				continue
+			}
+			if target.Port != 5432 { // Every other port is forwarded for real, as a jump host does.
+				remote, err := net.Dial("tcp", net.JoinHostPort(target.Host, strconv.Itoa(int(target.Port))))
+				if err != nil {
+					_ = channel.Reject(ssh.ConnectionFailed, "connection refused")
+					continue
+				}
+				stream, requests, err := channel.Accept()
+				if err != nil {
+					_ = remote.Close()
+					continue
+				}
+				go ssh.DiscardRequests(requests)
+				go func() { defer stream.Close(); _, _ = io.Copy(stream, remote) }()
+				go func() { defer remote.Close(); _, _ = io.Copy(remote, stream) }()
 				continue
 			}
 			stream, requests, e := channel.Accept()
