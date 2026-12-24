@@ -174,6 +174,7 @@ func newHostsDocument(entries []Host) HostsDocument {
 	return HostsDocument{Text: text, Revision: hex.EncodeToString(sum[:])}
 }
 
+// HostsText keeps the "그룹" heading, because older CLIs find the entries of each project by it.
 func HostsText(entries []Host) string {
 	entries = slices.Clone(entries)
 	slices.SortFunc(entries, func(a, b Host) int {
@@ -197,13 +198,17 @@ func HostsText(entries []Host) string {
 func ParseHostsText(text string) ([]Host, error) {
 	entries := []Host{}
 	seen := make(map[string]bool)
-	group := "미분류"
+	group := DefaultProject
 	for lineNumber, line := range strings.Split(strings.TrimPrefix(text, bom), "\n") {
 		line = strings.TrimSpace(line)
-		if name, ok := strings.CutPrefix(line, "# 그룹:"); ok {
+		name, ok := strings.CutPrefix(line, "# 프로젝트:")
+		if !ok {
+			name, ok = strings.CutPrefix(line, "# 그룹:")
+		}
+		if ok {
 			group = strings.TrimSpace(name)
 			if !validLabel(group) {
-				return nil, fmt.Errorf("%d번째 줄의 그룹 이름을 확인하세요", lineNumber+1)
+				return nil, fmt.Errorf("%d번째 줄의 프로젝트 이름을 확인하세요", lineNumber+1)
 			}
 			continue
 		}

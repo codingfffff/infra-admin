@@ -145,8 +145,5 @@ func (a *app) cliRole(user string) string {
 }
 
 func workspaceName(vm infra.VM) string {
-	if vm.Workspace == "" {
-		return defaultProject
-	}
-	return vm.Workspace
+	return vm.Project()
 }

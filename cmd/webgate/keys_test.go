@@ -76,7 +76,7 @@ func TestKeyLoginAndAudit(t *testing.T) {
 	if status := a.checkVM(context.Background(), created.ID); status != "ok" {
 		t.Fatalf("key login: %s", status)
 	}
-	call("PUT", "/api/vms/"+created.ID, with(map[string]any{"group": "운영"}), 200)
+	call("PUT", "/api/vms/"+created.ID, with(map[string]any{"owner": "운영"}), 200)
 	if status := a.checkVM(context.Background(), created.ID); status != "ok" {
 		t.Fatalf("key was lost by a metadata edit: %s", status)
 	}

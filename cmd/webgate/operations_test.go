@@ -174,11 +174,11 @@ func testOperations(t *testing.T, origin string, gateway *app) {
 		return found
 	}
 	both := []string{inner.ID, outer.ID}
-	call("PUT", "/api/vms", fields{"ids": both, "env": "prd", "group": "새 그룹", "owner": "운영팀", "addTags": []string{"api", "seoul"}}, ops, 204)
+	call("PUT", "/api/vms", fields{"ids": both, "env": "prd", "owner": "운영팀", "addTags": []string{"api", "seoul"}}, ops, 204)
 	call("PUT", "/api/vms", fields{"ids": both, "removeTags": []string{"api"}}, ops, 204)
 	for _, alias := range []string{"inner", "outer"} {
 		vm := list(ops)[alias]
-		if vm.Env != "prd" || vm.Group != "새 그룹" || vm.Owner != "운영팀" || !slices.Equal(vm.Tags, []string{"seoul"}) || vm.Workspace != "앱" {
+		if vm.Env != "prd" || vm.Owner != "운영팀" || !slices.Equal(vm.Tags, []string{"seoul"}) || vm.Workspace != "앱" {
 			t.Fatalf("edited VM: %+v", vm)
 		}
 	}
@@ -317,7 +317,7 @@ func testOperations(t *testing.T, origin string, gateway *app) {
 	call("DELETE", all, nil, root, 204)
 	call("DELETE", all, nil, root, 404)
 	raw = call("GET", "/api/audit", nil, root, 200)
-	for _, want := range []string{"VM 일괄 수정", "그룹, 환경, 담당자, 태그: inner, outer", "알림 채널 등록", "알림 채널 삭제"} {
+	for _, want := range []string{"VM 일괄 수정", "환경, 담당자, 태그: inner, outer", "알림 채널 등록", "알림 채널 삭제"} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("audit log has no %q", want)
 		}

@@ -33,7 +33,7 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, address, port := testssh.StartPassword(t, "testuser", sshPassword)
-	first, err := store.Put("", infra.VM{Alias: "allowed", Address: address, Port: port, Username: "testuser", Group: "개발"}, []byte(sshPassword))
+	first, err := store.Put("", infra.VM{Alias: "allowed", Address: address, Port: port, Username: "testuser", Tags: []string{"서비스"}}, []byte(sshPassword))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,17 +74,7 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	call("POST", "/api/signup", account, nil, "", 201)
 	call("POST", "/api/signup", account, nil, "", 409)
 	member := call("POST", "/api/login", memberLogin, nil, "", 204).Result().Cookies()[0]
-	call("GET", "/api/groups", "", nil, "", 401)
-	call("GET", "/api/groups", "", member, "", 403)
-	call("POST", "/api/groups", `{"name":"예비"}`, member, "", 403)
-	call("PUT", "/api/groups", `{"previous":"개발","name":"서비스"}`, member, "", 403)
-	call("DELETE", "/api/groups", `{"name":"개발"}`, member, "", 403)
-	call("POST", "/api/groups", `{"name":"예비"}`, operator, "", 201)
-	call("POST", "/api/groups", `{"name":"예비"}`, operator, "", 409)
-	call("PUT", "/api/groups", `{"previous":"개발","name":"서비스"}`, operator, "", 200)
-	if result := call("GET", "/api/groups", "", operator, "", 200).Body.String(); !strings.Contains(result, "서비스") || !strings.Contains(result, "예비") || strings.Contains(result, "개발") {
-		t.Fatalf("unexpected group list: %s", result)
-	}
+	call("GET", "/api/groups", "", operator, "", 404)
 	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); strings.TrimSpace(result) != "[]" {
 		t.Fatalf("new member received an unassigned VM: %s", result)
 	}
@@ -101,12 +91,6 @@ func TestUserSignupAndVMGrants(t *testing.T) {
 	call("PUT", grants, `{"vmIds":["`+first.ID+`"]}`, operator, "", 204)
 	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); !strings.Contains(result, first.ID) || !strings.Contains(result, "서비스") || strings.Contains(result, other.ID) {
 		t.Fatalf("unexpected member inventory: %s", result)
-	}
-	call("DELETE", "/api/groups", `{"name":"미분류"}`, operator, "", 400)
-	call("DELETE", "/api/groups", `{"name":"서비스"}`, operator, "", 204)
-	call("DELETE", "/api/groups", `{"name":"서비스"}`, operator, "", 404)
-	if result := call("GET", "/api/vms", "", member, "", 200).Body.String(); !strings.Contains(result, first.ID) || !strings.Contains(result, "미분류") || strings.Contains(result, other.ID) {
-		t.Fatalf("group deletion did not preserve the member's VM grant: %s", result)
 	}
 	accounts := call("GET", "/api/admin/users", "", operator, "", 200).Body.String()
 	if !strings.Contains(accounts, "010-1234-5678") || strings.Contains(accounts, "passwordHash") {

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -65,6 +66,7 @@ type app struct {
 	localOrigin     string
 	assets          string
 	terminals       chan struct{}
+	tasks           atomic.Int32 // SSH connections for files and server status
 	mu              sync.Mutex
 	sessions        map[string]loginSession
 	approvals       map[string]cliRequest // standalone only, guarded by mu
@@ -157,6 +159,9 @@ func run() error {
 		err = app.openShared(role != roleGateway)
 	} else {
 		err = app.openFiles(filepath.Dir(inventoryPath()))
+	}
+	if err == nil && role != roleGateway {
+		err = app.adoptGroups()
 	}
 	if err != nil {
 		return err
@@ -323,6 +328,10 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/shortcuts", a.requireBrowser(a.saveShortcut))
 	mux.HandleFunc("PUT /api/shortcuts/{id}", a.requireBrowser(a.saveShortcut))
 	mux.HandleFunc("DELETE /api/shortcuts/{id}", a.requireBrowser(a.deleteShortcut))
+	mux.HandleFunc("GET /api/commands", a.requireBrowser(a.listCommands))
+	mux.HandleFunc("POST /api/commands", a.requireBrowser(a.saveCommand))
+	mux.HandleFunc("PUT /api/commands/{id}", a.requireBrowser(a.saveCommand))
+	mux.HandleFunc("DELETE /api/commands/{id}", a.requireBrowser(a.deleteCommand))
 	mux.HandleFunc("GET /api/account/servers", a.requireBrowser(a.listUses))
 	mux.HandleFunc("PUT /api/vms/{id}/favorite", a.requireBrowser(a.saveFavorite))
 	mux.HandleFunc("DELETE /api/vms/{id}/favorite", a.requireBrowser(a.saveFavorite))
@@ -349,7 +358,15 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 			writeStoreError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, vms)
+		type vmView struct {
+			infra.VM
+			Group string `json:"group"` // the project, under the name that older CLIs sort VMs by
+		}
+		views := make([]vmView, 0, len(vms))
+		for _, vm := range vms {
+			views = append(views, vmView{vm, vm.Project()})
+		}
+		writeJSON(w, http.StatusOK, views)
 	}))
 	mux.HandleFunc("POST /api/vms", a.requireBrowser(a.saveVM))
 	mux.HandleFunc("PUT /api/vms", a.requireBrowser(a.editVMs))
@@ -359,17 +376,6 @@ func (a *app) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/alerts/{id}", a.requireWebAdmin(a.saveAlertChannel))
 	mux.HandleFunc("DELETE /api/alerts/{id}", a.requireWebAdmin(a.deleteAlertChannel))
 	mux.HandleFunc("POST /api/alerts/{id}/test", a.requireWebAdmin(a.testAlertChannel))
-	mux.HandleFunc("GET /api/groups", a.requireWebAdmin(func(w http.ResponseWriter, r *http.Request) {
-		groups, err := a.store.Groups()
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, groups)
-	}))
-	mux.HandleFunc("POST /api/groups", a.requireWebAdmin(a.saveGroup))
-	mux.HandleFunc("PUT /api/groups", a.requireWebAdmin(a.saveGroup))
-	mux.HandleFunc("DELETE /api/groups", a.requireWebAdmin(a.deleteGroup))
 	mux.HandleFunc("PUT /api/vms/{id}", a.requireBrowser(a.saveVM))
 	mux.HandleFunc("DELETE /api/vms/{id}", a.requireBrowser(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
@@ -409,6 +415,12 @@ func (a *app) gatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/cli/vms/check", a.requireCLI(a.startChecks))
 	mux.HandleFunc("GET /api/vms/{id}/terminal", a.terminal(false))
 	mux.HandleFunc("GET /api/cli/vms/{id}/terminal", a.terminal(true))
+	for prefix, require := range map[string]func(http.HandlerFunc) http.HandlerFunc{"/api/vms/{id}": a.requireBrowser, "/api/cli/vms/{id}": a.requireCLI} {
+		mux.HandleFunc("GET "+prefix+"/status", require(a.showStatus))
+		mux.HandleFunc("GET "+prefix+"/files", require(a.listFiles))
+		mux.HandleFunc("GET "+prefix+"/files/content", require(a.downloadFile))
+		mux.HandleFunc("PUT "+prefix+"/files/content", require(a.uploadFile))
+	}
 }
 
 func (a *app) routes() http.Handler {
@@ -750,43 +762,6 @@ func (a *app) resetHostKey(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *app) saveGroup(w http.ResponseWriter, r *http.Request) {
-	var input struct{ Name, Previous string }
-	if err := readJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if (r.Method == http.MethodPut) != (input.Previous != "") {
-		writeError(w, http.StatusBadRequest, "편집할 그룹을 확인하세요")
-		return
-	}
-	name, err := a.store.PutGroup(input.Previous, input.Name)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	status, action, target := http.StatusOK, "그룹 이름 변경", input.Previous+" → "+name
-	if r.Method == http.MethodPost {
-		status, action, target = http.StatusCreated, "그룹 생성", name
-	}
-	a.record(requestPrincipal(r).user, action, target)
-	writeJSON(w, status, map[string]string{"name": name})
-}
-
-func (a *app) deleteGroup(w http.ResponseWriter, r *http.Request) {
-	var input struct{ Name string }
-	if err := readJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := a.store.DeleteGroup(input.Name); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	a.record(requestPrincipal(r).user, "그룹 삭제", input.Name)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func readJSON(w http.ResponseWriter, r *http.Request, out any) error {
 	return readSizedJSON(w, r, out, 32<<10)
 }
@@ -805,14 +780,17 @@ func readSizedJSON(w http.ResponseWriter, r *http.Request, out any, limit int64)
 
 func writeStoreError(w http.ResponseWriter, err error) {
 	var validation *infra.ValidationError
+	var failed *statusError
 	switch {
+	case errors.As(err, &failed):
+		writeError(w, failed.status, failed.message)
 	case errors.As(err, &validation):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, infra.ErrNotFound), errors.Is(err, infra.ErrGroupNotFound), errors.Is(err, errUserNotFound),
+	case errors.Is(err, infra.ErrNotFound), errors.Is(err, errUserNotFound),
 		errors.Is(err, errProjectNotFound), errors.Is(err, errRequestNotFound),
-		errors.Is(err, errShortcutNotFound), errors.Is(err, errAlertNotFound):
+		errors.Is(err, errShortcutNotFound), errors.Is(err, errCommandNotFound), errors.Is(err, errAlertNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, infra.ErrConflict), errors.Is(err, infra.ErrGroupConflict), errors.Is(err, errProjectConflict),
+	case errors.Is(err, infra.ErrConflict), errors.Is(err, errProjectConflict),
 		errors.Is(err, errRequestConflict), errors.Is(err, infra.ErrJumpInUse):
 		writeError(w, http.StatusConflict, err.Error())
 	default:

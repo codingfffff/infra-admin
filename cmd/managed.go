@@ -205,18 +205,14 @@ func newManagedCommand(name string) *cobra.Command {
 				if status == "" {
 					status = "unknown"
 				}
-				space := vm.Workspace
-				if space == "" {
-					space = "기본"
-				}
-				rows = append(rows, entry{vm.Alias, vm.Address, vm.Port, space, vm.Env, status})
+				rows = append(rows, entry{vm.Alias, vm.Address, vm.Port, vm.Project(), vm.Env, status})
 			}
 			encoder := json.NewEncoder(cmd.OutOrStdout())
 			encoder.SetIndent("", "  ")
 			return encoder.Encode(rows)
 		},
 	}
-	managedCmd.AddCommand(list)
+	managedCmd.AddCommand(list, copyCommand(loadClient), statusCommand(loadClient))
 	managedCmd.AddCommand(loginCmd, logoutCmd, connectCmd, hostsCmd)
 	return managedCmd
 }
@@ -294,29 +290,37 @@ func loadManagedHosts(ctx context.Context, client managed.Client) ([]config.SSHH
 		if !selectedWorkspace(vm) {
 			continue
 		}
-		tags := append([]string{vm.Group}, vm.Tags...)
+		tags := append([]string{vm.Project()}, vm.Tags...)
 		if label := infra.EnvLabel(vm.Env); label != "" {
 			tags = append([]string{label}, tags...)
 		}
 		hosts = append(hosts, config.SSHHost{
 			Name: vm.Alias, Hostname: vm.Address, User: vm.Username, Port: strconv.Itoa(vm.Port), Tags: tags,
-			ManagedID: vm.ID, ManagedGroup: vm.Group,
+			ManagedID: vm.ID, ManagedGroup: vm.Project(),
 		})
 	}
 	return hosts, nil
 }
 
 func connectManaged(ctx context.Context, client managed.Client, alias string) error {
-	vms, err := client.VMs(ctx)
+	id, err := findManaged(ctx, client, alias)
 	if err != nil {
 		return err
 	}
+	return client.RunTerminal(id)
+}
+
+func findManaged(ctx context.Context, client managed.Client, alias string) (string, error) {
+	vms, err := client.VMs(ctx)
+	if err != nil {
+		return "", err
+	}
 	for _, vm := range vms {
 		if selectedWorkspace(vm) && strings.EqualFold(vm.Alias, alias) {
-			return client.RunTerminal(vm.ID)
+			return vm.ID, nil
 		}
 	}
-	return fmt.Errorf("등록된 VM을 찾을 수 없습니다: %s", alias)
+	return "", fmt.Errorf("등록된 VM을 찾을 수 없습니다: %s", alias)
 }
 
 func managedHostsCommand(watch bool) *cobra.Command {
@@ -384,5 +388,5 @@ func managedHostsCommand(watch bool) *cobra.Command {
 
 func selectedWorkspace(vm infra.VM) bool {
 	space := os.Getenv("INFRA_WORKSPACE")
-	return space == "" || space == vm.Workspace || space == "기본" && vm.Workspace == ""
+	return space == "" || space == vm.Project()
 }

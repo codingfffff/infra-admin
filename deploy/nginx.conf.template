@@ -37,6 +37,7 @@ server {
 
     error_page 429 @limited;
     error_page 502 504 @unavailable;
+    error_page 413 @too_large;
 
     location = /healthz {
         access_log off;
@@ -59,6 +60,20 @@ server {
         proxy_send_timeout 7500s;
         proxy_pass $gateway;
     }
+    location ~ ^/api/(cli/)?vms/[^/]+/(files|status)$ {
+        access_log off; # The query names files on the servers.
+        proxy_pass $gateway;
+    }
+    # File transfers stream through, so that progress is real and nothing is stored here.
+    location ~ ^/api/(cli/)?vms/[^/]+/files/content$ {
+        access_log off;
+        client_max_body_size 2g;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 7500s;
+        proxy_send_timeout 7500s;
+        proxy_pass $gateway;
+    }
     location ~ ^/api/(login|cli/login|cli/authorize|signup|account/password|account/cli-requests/.+)$ {
         limit_req zone=login burst=10 nodelay;
         proxy_pass $was;
@@ -70,6 +85,10 @@ server {
     location @limited {
         default_type application/json;
         return 429 '{"error":"요청이 너무 많습니다. 잠시 후 다시 시도하세요"}';
+    }
+    location @too_large {
+        default_type application/json;
+        return 413 '{"error":"보낼 수 있는 크기를 넘었습니다. 파일은 2GB까지 올릴 수 있습니다"}';
     }
     location @unavailable {
         default_type application/json;

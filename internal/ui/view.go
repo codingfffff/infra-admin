@@ -171,7 +171,7 @@ func (m Model) managedChrome() ([]string, string) {
 		header = append(header, style.Render(ansi.Truncate(search, max(1, width-style.GetHorizontalFrameSize()), "…")))
 	}
 	header = append(header, m.managedTabs())
-	help := "Tab 그룹 · / 검색 · ↑/↓ 이동 · Enter 접속 · Ctrl+R 확인 · Esc 종료"
+	help := "Tab 프로젝트 · / 검색 · ↑/↓ 이동 · Enter 접속 · Ctrl+R 확인 · Esc 종료"
 	if lipgloss.Width(help) > width {
 		help = "Tab · / · ↑↓ · Enter · Esc"
 	}

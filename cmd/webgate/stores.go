@@ -211,6 +211,9 @@ func (a *app) importFrom(dir string) error {
 			return err
 		}
 	}
+	if err = a.adoptGroups(); err != nil {
+		return err
+	}
 	vms, err := a.store.List()
 	if err != nil {
 		return err

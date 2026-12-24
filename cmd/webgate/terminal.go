@@ -43,43 +43,13 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		writeError(w, http.StatusUnauthorized, "관리자 로그인이 필요합니다")
 		return
 	}
-	if !a.mayConnect(session, r.PathValue("id")) {
-		writeError(w, http.StatusForbidden, "이 서버에 접속할 권한이 없습니다")
-		return
-	}
-	vm, password, err := a.store.SSHCredentials(r.PathValue("id"))
+	target, err := a.sshTarget(session, r.PathValue("id"), r.URL.Query().Get("network"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	defer clear(password)
-	original := vm
-	key, err := a.personalID(session.user, vm.ID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if key != "" {
-		private, pw, e := a.personal.SSHCredentials(key)
-		if e != nil {
-			writeStoreError(w, e)
-			return
-		}
-		defer clear(pw)
-		if private.Address != vm.Address || private.Port != vm.Port || private.Jump != vm.Jump {
-			writeError(w, 409, "서버 주소 변경 후 개인 계정을 다시 등록하세요")
-			return
-		}
-		vm.Username, vm.Auth = private.Username, private.Auth
-		password = pw
-	}
-	if r.URL.Query().Get("network") == "vpn" {
-		if vm.VPNAddress == "" {
-			writeError(w, 400, "VPN 주소가 없습니다")
-			return
-		}
-		vm.Address, vm.Jump = vm.VPNAddress, "" // The VPN route replaces the jump host.
-	}
+	defer clear(target.password)
+	vm := target.vm
 	select {
 	case a.terminals <- struct{}{}:
 		defer func() { <-a.terminals }()
@@ -123,13 +93,7 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 		status = "권한 회수"
 		return
 	}
-	verify := a.hostKeyCallback(original)
-	if r.URL.Query().Get("network") == "vpn" {
-		verify = func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			return a.store.VerifyAlternateHostKey(original, key)
-		}
-	}
-	client, conn, err := a.connectVM(ctx, vm, password, verify)
+	client, conn, err := a.connectVM(ctx, vm, target.password, target.verify)
 	if err == nil {
 		defer client.Close()
 		stopSSH := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -150,16 +114,72 @@ func (a *app) openTerminal(w http.ResponseWriter, r *http.Request, cli bool) {
 	if err != nil && ctx.Err() == nil {
 		status = "연결 실패"
 		log.Printf("SSH 연결 실패: %s (%T)", vm.Alias, err)
-		message := "SSH 연결에 실패했습니다. 주소와 SSH 계정, 비밀번호 또는 키를 확인하세요."
-		var jump *jumpError
-		switch {
-		case errors.As(err, &jump):
-			message = "점프 호스트 " + jump.Error()
-		case errors.Is(err, infra.ErrHostKeyChanged):
-			message = infra.ErrHostKeyChanged.Error()
-		}
-		output.status("error", message)
+		output.status("error", sshFailure(err))
 	}
+}
+
+func sshFailure(err error) string {
+	var jump *jumpError
+	switch {
+	case errors.As(err, &jump):
+		return "점프 호스트 " + jump.Error()
+	case errors.Is(err, infra.ErrHostKeyChanged):
+		return infra.ErrHostKeyChanged.Error()
+	}
+	return "SSH 연결에 실패했습니다. 주소와 SSH 계정, 비밀번호 또는 키를 확인하세요."
+}
+
+// statusError is a failure to report as it is, with its own HTTP status.
+type statusError struct {
+	status  int
+	message string
+}
+
+func (e *statusError) Error() string { return e.message }
+
+type sshTarget struct {
+	vm       infra.VM
+	password []byte
+	verify   ssh.HostKeyCallback
+}
+
+// sshTarget finds how a session reaches a VM: with its own login when it saved one, and over the chosen network.
+func (a *app) sshTarget(session loginSession, id, network string) (sshTarget, error) {
+	if !a.mayConnect(session, id) {
+		return sshTarget{}, &statusError{http.StatusForbidden, "이 서버에 접속할 권한이 없습니다"}
+	}
+	vm, password, err := a.store.SSHCredentials(id)
+	if err != nil {
+		return sshTarget{}, err
+	}
+	target := sshTarget{vm: vm, password: password, verify: a.hostKeyCallback(vm)}
+	key, err := a.personalID(session.user, vm.ID)
+	if err != nil {
+		return sshTarget{}, err
+	}
+	if key != "" {
+		clear(password)
+		private, own, err := a.personal.SSHCredentials(key)
+		if err != nil {
+			return sshTarget{}, err
+		}
+		if private.Address != vm.Address || private.Port != vm.Port || private.Jump != vm.Jump {
+			clear(own)
+			return sshTarget{}, &statusError{http.StatusConflict, "서버 주소 변경 후 개인 계정을 다시 등록하세요"}
+		}
+		target.vm.Username, target.vm.Auth, target.password = private.Username, private.Auth, own
+	}
+	if network == "vpn" {
+		if vm.VPNAddress == "" {
+			clear(target.password)
+			return sshTarget{}, &statusError{http.StatusBadRequest, "VPN 주소가 없습니다"}
+		}
+		target.vm.Address, target.vm.Jump = vm.VPNAddress, "" // The VPN route replaces the jump host.
+		target.verify = func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			return a.store.VerifyAlternateHostKey(vm, key)
+		}
+	}
+	return target, nil
 }
 
 func (a *app) terminalContext(session loginSession, token string, interactiveCLI bool) (context.Context, context.CancelFunc) {

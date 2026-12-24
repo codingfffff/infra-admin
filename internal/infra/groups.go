@@ -1,59 +1,65 @@
 package infra
 
 import (
-	"errors"
 	"slices"
 	"strings"
 )
 
-func (s *Inventory) Groups() ([]string, error) {
+// Earlier versions sorted VMs into groups next to projects. Groups are now projects, and saved groups are converted once.
+
+const ungrouped = "미분류"
+
+func (r Record) formerGroup() string {
+	if r.Group == ungrouped || r.Group == r.Project() {
+		return ""
+	}
+	return r.Group
+}
+
+// FormerGroups names the groups that could become projects: those of VMs without a project, and empty ones.
+func (s *Inventory) FormerGroups() (names []string, found bool, err error) {
 	data, err := s.backend.Read()
-	return append([]string{}, data.Groups...), err
-}
-
-// PutGroup creates an empty group or renames a group and its VMs in one write.
-func (s *Inventory) PutGroup(previous, name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if !validLabel(name) || name == ungrouped {
-		return "", &ValidationError{errors.New("그룹 이름은 1~48자로 입력하세요. ‘미분류’는 기본 그룹입니다")}
-	}
-	err := s.update(func(data *InventoryData) error {
-		index := slices.Index(data.Groups, previous)
-		if previous != "" && index < 0 {
-			return ErrGroupNotFound
-		}
-		if previous == name {
-			return errUnchanged
-		}
-		if slices.Contains(data.Groups, name) {
-			return ErrGroupConflict
-		}
-		if previous == "" {
-			data.Groups = append(data.Groups, name)
-			return nil
-		}
-		data.Groups[index] = name
-		moveGroupVMs(data.VMs, previous, name)
-		return nil
-	})
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
-	return name, nil
+	found = len(data.Groups) != 0
+	used := make(map[string]bool)
+	for _, vm := range data.VMs {
+		found = found || vm.formerGroup() != ""
+		used[vm.Group] = true
+		if vm.Workspace == "" && vm.formerGroup() != "" {
+			names = append(names, vm.Group)
+		}
+	}
+	for _, name := range data.Groups {
+		if !used[name] && name != ungrouped {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), found, nil
 }
 
-// DeleteGroup removes a group and moves its VMs to the default group in one write.
-func (s *Inventory) DeleteGroup(name string) error {
-	if name == ungrouped {
-		return &ValidationError{errors.New("기본 그룹 ‘미분류’는 삭제할 수 없습니다")}
-	}
+// MergeGroups moves VMs without a project into the project named after their group, when it is one of projects.
+// Every other group stays on its VMs as a tag, so that no VM changes its project unexpectedly.
+func (s *Inventory) MergeGroups(projects []string) error {
 	return s.update(func(data *InventoryData) error {
-		index := slices.Index(data.Groups, name)
-		if index < 0 {
-			return ErrGroupNotFound
+		for index := range data.VMs {
+			vm := &data.VMs[index]
+			group := vm.formerGroup()
+			vm.Group = ""
+			switch {
+			case group == "":
+			case vm.Workspace == "" && slices.Contains(projects, group):
+				vm.Workspace = group
+			case slices.Contains(vm.Tags, group):
+			case len(vm.Tags) < maxTags:
+				vm.Tags = append(slices.Clone(vm.Tags), group)
+			default:
+				vm.Notes = strings.TrimSpace(vm.Notes + "\n그룹: " + group)
+			}
 		}
-		data.Groups = slices.Delete(data.Groups, index, index+1)
-		moveGroupVMs(data.VMs, name, ungrouped)
+		data.Groups = nil
 		return nil
 	})
 }
@@ -73,12 +79,4 @@ func (s *Inventory) MoveWorkspace(selected func(VM) bool, name string) error {
 		}
 		return nil
 	})
-}
-
-func moveGroupVMs(vms []Record, previous, name string) {
-	for index := range vms {
-		if vms[index].Group == previous {
-			vms[index].Group = name
-		}
-	}
 }

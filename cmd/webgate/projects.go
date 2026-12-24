@@ -19,7 +19,7 @@ import (
 const (
 	roleManager    = "manager" // edits the project's VMs and decides who joins
 	roleMember     = "member"  // connects to the project's VMs
-	defaultProject = "기본"      // holds VMs saved without a project
+	defaultProject = infra.DefaultProject
 	maxGrantDays   = 365
 	keptRequests   = 500 // answered requests kept for reference
 )
@@ -53,9 +53,10 @@ type joinRequest struct {
 }
 
 type projectData struct {
-	Projects  []project     `json:"projects"`
-	Requests  []joinRequest `json:"requests"`
-	Shortcuts []shortcut    `json:"shortcuts"`
+	Projects  []project      `json:"projects"`
+	Requests  []joinRequest  `json:"requests"`
+	Shortcuts []shortcut     `json:"shortcuts"`
+	Commands  []savedCommand `json:"commands"`
 }
 
 type projectStore struct {
@@ -99,7 +100,8 @@ func (s *projectStore) update(change func(*projectData) error) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := projectData{Projects: slices.Clone(s.data.Projects), Requests: slices.Clone(s.data.Requests), Shortcuts: slices.Clone(s.data.Shortcuts)}
+	next := projectData{Projects: slices.Clone(s.data.Projects), Requests: slices.Clone(s.data.Requests), Shortcuts: slices.Clone(s.data.Shortcuts),
+		Commands: slices.Clone(s.data.Commands)}
 	if err := change(&next); err != nil {
 		return err
 	}
@@ -395,6 +397,11 @@ func (a *app) renameProject(previous, name string) error {
 				data.Shortcuts[index].Project = name
 			}
 		}
+		for index := range data.Commands {
+			if data.Commands[index].Project == previous {
+				data.Commands[index].Project = name
+			}
+		}
 		return nil
 	})
 	if err == nil {
@@ -431,6 +438,7 @@ func (a *app) deleteProject(w http.ResponseWriter, r *http.Request) {
 			data.Projects = slices.DeleteFunc(data.Projects, func(p project) bool { return p.Name == name })
 			data.Requests = slices.DeleteFunc(data.Requests, func(q joinRequest) bool { return q.Project == name && q.Status == "pending" })
 			data.Shortcuts = slices.DeleteFunc(data.Shortcuts, func(s shortcut) bool { return s.Project == name })
+			data.Commands = slices.DeleteFunc(data.Commands, func(c savedCommand) bool { return c.Project == name })
 			return nil
 		})
 	}
